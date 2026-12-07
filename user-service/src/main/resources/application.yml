@@ -17,4 +17,8 @@ management:
     web:
       exposure:
         include: health,info
+app:
+  jwt:
+    secret: ${JWT_SECRET:local-dev-secret-change-me-at-least-32-bytes-long}
+    expiry-minutes: 60
         

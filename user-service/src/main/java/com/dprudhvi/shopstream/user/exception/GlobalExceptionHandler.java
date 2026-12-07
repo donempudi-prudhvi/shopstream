@@ -32,4 +32,10 @@ public class GlobalExceptionHandler {
         problemDetail.setDetail("One or more fields are invalid");
         return problemDetail;
     }
+    @ExceptionHandler(InvalidCredentialsException.class)
+    public ProblemDetail handleInvalidCredentials(InvalidCredentialsException ex){
+        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.UNAUTHORIZED, ex.getMessage());
+        problemDetail.setTitle("Invalid email or password");
+        return problemDetail;
+    } 
 }

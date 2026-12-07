@@ -8,7 +8,6 @@ import com.dprudhvi.shopstream.user.dto.RegisterRequest;
 import com.dprudhvi.shopstream.user.dto.UserResponse;
 import com.dprudhvi.shopstream.user.entity.User;
 import com.dprudhvi.shopstream.user.exception.EmailAlreadyExistsException;
-import com.dprudhvi.shopstream.user.exception.GlobalExceptionHandler;
 import com.dprudhvi.shopstream.user.repository.UserRepository;
 
 @Service 
