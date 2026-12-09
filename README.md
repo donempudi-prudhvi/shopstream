@@ -1,50 +1,50 @@
 # Step by step process to build a java project
-
+ 
 **I'm trying to build a java project. A backend-only system where customers place orders, stock is reserved, payment is processed, and notifications go out. I will be building this from scratch, listing every single detail, explaining wherever it is needed. If you want to build the same just read this file thoroughly.**
-
+ 
 ## Part 1 - Prerequisites - MacBook
 - Download and install VS Code. [If you are unaware of this step, sort this out first.]
-
+ 
 - Install SDKMAN - run below commands in terminal one after the other
-    ```
-    curl -s "https://get.sdkman.io" | bash
-
-    source "$HOME/.sdkman/bin/sdkman-init.sh"
-
-    sdk version
-    ```
-    *`SDKMAN` help you switch between multiple versions of java while developing the application*
+````
+curl -s "https://get.sdkman.io" | bash
+ 
+source "$HOME/.sdkman/bin/sdkman-init.sh"
+ 
+sdk version
+````
+   *`SDKMAN` help you switch between multiple versions of java while developing the application*
 - You should see output containing the latest script and native versions:
-    ```
-    SDKMAN!
-    script: 5.19.0
-    native: 0.5.0
-    ````
+````
+SDKMAN!
+script: 5.19.0
+native: 0.5.0
+````
 - Install SDK Java using below commands
-    ```
-    sdk install java -tem
-    sdk current java    
-    ```
-    - You should see below output 
-    `21-tem`
-
+````
+sdk install java -tem
+sdk current java    
+````
+   - You should see below output 
+   `21-tem`
+ 
 - Install Docker 
     - Navigate to https://www.docker.com/products/docker-desktop/
     - Download docker and install as per your machine
     - Once installed, run `docker run hello-world` in your terminal, it should give some output like below
     `Hello from Docker! This message shows that your installation appears to be working correctly.`
-
+ 
 - Install Maven and Git using below commands
     `brew install maven git`
-
+ 
 - In VS Code, install Extension Pack for Java, Spring Boot Extension Pack, and Docker.
-
+ 
 - Create a git repo online and initialise it with and connect that repo to your local machine.
-
+ 
 ## Part 2 - Creating Folders
 - Create a folder named `shopsteam`, name this at your convinience.
 - Create two sub-folders namely, `catalog-service` and `common`. We will get to know about more details shortly. 
-
+ 
 ## Part 3 - Understanding what we are about to write. 
 - We are creating a Java project, we uses Maven and SpringBoot. 
 - **Maven:** This is a build automation and dependency management tool for java projects. It does two jobs.
@@ -53,17 +53,17 @@
     *Maven is a java program, runs on java, it requires a JDK to run in your local machine.*
 - **SpringBoot:** It is a framework; the core library set for building Java applications. Its central idea is the IoC [Inversion of Control] container: you write classes, and Spring creates the objects (beans), wires them together (dependency injection), and manages their lifecycle. Around that core are modules for web (Spring MVC), data access, security, transactions, and so on. 
 - The problem Spring Boot solves. Plain Spring needed a lot of manual configuration: XML or Java config for every bean, picking compatible versions of every library, installing and configuring an external Tomcat, and deploying a WAR to it. Spring Boot removes that.
-
+ 
 ### What Spring Boot actually adds
 *this can be skipped, read this while you progress*
-
+ 
 - **Starters:** one dependency like spring-boot-starter-web pulls in a tested bundle (Spring MVC, Jackson, embedded Tomcat, validation). This is the “set of libraries” part.
 - **Auto-configuration:** at startup, Spring Boot inspects your classpath and configures beans for you. Tomcat is on the classpath, so it creates a web server. That’s why your app started with almost no code.
 - **Embedded server:** Tomcat runs inside your jar, so you start the app with java -jar.
 - **Version management:** the BOM you imported in the parent POM guarantees all those libraries are compatible.
 - **Production features:**Actuator (the /actuator/health you called), externalized configuration (application.yml), and metrics.
 - **Executable packaging:** the repackage step that produced your fat jar.
-
+ 
 ### POM File [Project Object Model]
 - A POM is an XML file (`pom.xml`). Maven needs a POM file to build a Java application; without it, Maven doesn't know what to do. A `pom.xml` must be present in the root directory, plus one in each sub-module directory (if it is a multi-module project).
 - The POM tells Maven:
@@ -71,7 +71,7 @@
   - **What** it needs
   - **How** to build it
   - **How** this file relates to other POM files
-
+ 
 #### Important Tags in `pom.xml`
 - **`<project>`**: The root tag containing standard XML namespace attributes (`xmlns`, `xmlns:xsi`, `xsi:schemaLocation`).
 - **`<modelVersion>`**: The version of the POM schema itself (always `4.0.0` for Maven 2/3), telling Maven how to parse the file.
@@ -97,16 +97,16 @@
   - **`<phase>`**: Binds the execution to a standard Maven lifecycle step (e.g., `compile`, `test`, `package`, `verify`). Uses the goal's default phase if omitted.
   - **`<goals>`**: Lists the specific plugin tasks (Mojos) to run (e.g., `shade`, `copy-resources`, `repackage`).
   - **`<configuration>`**: Optional parameters that apply only to that specific execution, overriding plugin-level settings.
-
+ 
 > **Key Takeaway:** In Apache Maven, a **dependency** is a library that your application's code needs to compile and run, while a **plugin** is a tool that Maven itself uses to build, test, and package your project. Simply put, **dependencies are for your code, and plugins are for Maven**.
-
+ 
 ### application.yaml
 - In SpringBoot applications, `application.yaml` or `application.yml` is a central configuration file that used to customize the behaviour of the application without modifying the source code. On start-up spring reads the key value pairs and use them to configure third party libraries, application context and custom beans. 
 - **The core essence of application.yaml:**
     - `Externalised configurations` : Also known as separation of concerns, it separates the business logic with configurations like database url, credentials, port on which app runs, api keys without recomipiling the java code. 
     - `Auto-Configuration Control` : We can use this to control default configurations, for example, embedded Tomcat server runs on 8080 port by default, we can override this if needed. 
     - `Readability` : The indentation allows to read the configurations without any issues.
-
+ 
 - **Understanding few keys**
     - `server` : Web server, Spring Boot's default embedded Tomcat runs on `8080` port, we can override it to `8081`, `server.port:8081`
     - `spring.application`: Application identity, I used it to provide the logical name to the application using `spring.application.name`
@@ -117,4 +117,1115 @@
     - `spring.security / spring.kafka / spring.data.redis`: Infrastructure blocks that follow the exact same auto-configuration pattern whenever you add those starters to your pom.xml or build.gradle
     - `logging`: Controls log levels per package
 **see application.yaml as a reference**
-
+ 
+---
+ 
+# Everything below is what I actually built, in the order I built it
+ 
+Everything above is the theory I needed before starting. From here on it's the real project: the commands I ran, the files I wrote, and the mistakes I made along the way (there were a lot, and I've kept them, because they taught me more than the parts that worked first time).
+ 
+## The plan
+ 
+The project is called **ShopStream**. The idea is a set of small services that talk to each other:
+ 
+| Service | What it does | Port |
+|---|---|---|
+| `catalog-service` | products, CRUD over REST | 8081 |
+| `user-service` | registration, login, issues JWTs | 8082 |
+| `order-service` | creates orders, owns the saga (later) | - |
+| `inventory-service` | stock reservation (later) | - |
+| `payment-service` | simulated payments (later) | - |
+| `notification-service` | consumes events, "sends" emails (later) | - |
+| `api-gateway` | single entry point (later) | - |
+ 
+Infrastructure all runs in Docker on my laptop: PostgreSQL (one database per service), and later Kafka, Redis, Prometheus, Grafana and Jaeger.
+ 
+I'm not going to pretend microservices is the right call for an app this size. Most real teams would start with one modular monolith. I'm doing it this way because it's the only honest way to practise sagas, the outbox pattern, resilience and tracing.
+ 
+Where I've got to so far:
+ 
+- Maven multi-module skeleton, written by hand
+- `catalog-service`: full CRUD on PostgreSQL, Flyway migrations, validation, error handling, three layers of tests
+- `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
+- Git history cleaned up
+ 
+## The big picture first
+ 
+This is the diagram I wish I'd had on day one. Two halves: what happens when you build, and what happens when you run.
+ 
+````mermaid
+flowchart LR
+    subgraph BUILD["Build time (Maven)"]
+        POM["pom.xml files"] --> MVN["Maven"]
+        MVN --> DEPS["Download dependencies<br/>Spring Boot, Hibernate,<br/>Flyway, Postgres driver"]
+        DEPS --> COMPILE["Compile + Test + Package"]
+        COMPILE --> JAR["Executable fat jar"]
+    end
+ 
+    subgraph RUN["Run time (java -jar)"]
+        JAR --> START["App starts"]
+        START --> S1["1. Read application.yml"]
+        S1 --> S2["2. Connect to Postgres"]
+        S2 --> S3["3. Flyway runs migrations"]
+        S3 --> S4["4. Hibernate validates entities"]
+        S4 --> S5["5. Beans created and wired"]
+        S5 --> S6["6. Tomcat listens on the port"]
+    end
+ 
+    DOCKER[("Postgres in Docker<br/>defined by docker-compose.yml")]
+    S2 <--> DOCKER
+    S3 --> DOCKER
+````
+ 
+Two things I got wrong in my own first drawing, so I'm writing them down:
+ 
+1. Spring is not a separate box sitting next to the app. It's inside the jar. My code is built on top of it, and Spring Boot runs inside the same process.
+2. Docker doesn't "feed" the app anything. The app runs on my Mac, Postgres runs in a container, and `localhost:5432` is the bridge between them.
+ 
+The order of the startup steps matters. Flyway has to run before Hibernate validates, otherwise `ddl-auto: validate` would complain about tables that don't exist yet.
+ 
+---
+ 
+## Part 4 - The Maven skeleton, by hand
+ 
+I deliberately did **not** use Spring Initializr. Writing the POMs myself is how I actually learned what they do.
+ 
+### Folder layout
+ 
+````
+shopstream/
+├── pom.xml              (parent)
+├── .gitignore
+├── README.md
+├── common/
+│   └── pom.xml
+├── catalog-service/
+│   └── pom.xml
+└── user-service/
+    └── pom.xml
+````
+ 
+### The parent `pom.xml`
+ 
+The parent has packaging `pom`, lists all the modules, sets the Java version, and imports the Spring Boot BOM so I never write a version number next to a Spring dependency.
+ 
+````xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.dprudhvi.shopstream</groupId>
+    <artifactId>shopstream</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+ 
+    <modules>
+        <module>common</module>
+        <module>catalog-service</module>
+        <module>user-service</module>
+    </modules>
+ 
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.release>${java.version}</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <spring-boot.version>4.1.2</spring-boot.version>
+    </properties>
+ 
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+ 
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.springframework.boot</groupId>
+                    <artifactId>spring-boot-maven-plugin</artifactId>
+                    <version>${spring-boot.version}</version>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>repackage</goal>
+                            </goals>
+                        </execution>
+                    </executions>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <configuration>
+                        <parameters>true</parameters>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>
+````
+ 
+A few things worth understanding here, in plain words:
+ 
+- **`<type>pom</type>` and `<scope>import</scope>`** on the BOM are what make the import work. The BOM is a list of "these library versions are known to work together". Importing it means every dependency I declare later without a version gets a tested one.
+- **`<packaging>pom</packaging>`** is mandatory on the parent. A project that lists `<modules>` can't be a jar.
+- **The `maven-compiler-plugin` block** keeps parameter names in the compiled classes. I'll explain why this matters in the mistakes section, it cost me an hour.
+- Maven treats **inheritance** (`<parent>`) and **aggregation** (`<modules>`) as two separate relationships. My root POM happens to do both.
+ 
+### A child `pom.xml`
+ 
+````xml
+<project ...same header as the parent...>
+    <modelVersion>4.0.0</modelVersion>
+ 
+    <parent>
+        <groupId>com.dprudhvi.shopstream</groupId>
+        <artifactId>shopstream</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+ 
+    <artifactId>common</artifactId>
+</project>
+````
+ 
+The three values inside `<parent>` have to match the parent's own coordinates character for character. If they don't, Maven says "Non-resolvable parent POM". The child doesn't repeat `groupId` or `version`, it inherits them. The packaging defaults to `jar`, which is why I don't write it.
+ 
+### `.gitignore`
+ 
+````
+target/
+.idea/
+*.iml
+.DS_Store
+*.log
+.vscode/
+````
+ 
+I got this wrong at first. More on that in the git section.
+ 
+### Building it
+ 
+````
+mvn clean install
+````
+ 
+At the end, the **Reactor Summary** lists every module with SUCCESS next to it. That's the proof that the structure works.
+ 
+### Why Maven downloads so much on the first build
+ 
+I was confused by the wall of "Downloading from central" lines. The reason: Maven's core is tiny and does nothing on its own. Every real job is done by a plugin.
+ 
+| Lifecycle phase | Plugin that does the work |
+|---|---|
+| `clean` | `maven-clean-plugin` |
+| `compile` | `maven-compiler-plugin` |
+| `test` | `maven-surefire-plugin` |
+| `package` | `maven-jar-plugin` |
+| `install` | `maven-install-plugin` |
+ 
+Plugins are just artifacts, so they come from Maven Central the same way libraries do. They get cached in `~/.m2/repository`, which is why the second build is so much faster. Each plugin also has its own dependencies, so the download tree is bigger than you'd guess.
+ 
+### The commands, and what each one actually does
+ 
+| Command | What it does |
+|---|---|
+| `mvn clean install` | Deletes `target/`, then compiles, tests, packages, and copies the result into `~/.m2`. Builds the jar, doesn't start the app. |
+| `mvn spring-boot:run -pl catalog-service` | Starts the app straight from compiled classes through Maven. Quick for development. `-pl` means "project list", so only that module. |
+| `java -jar catalog-service/target/<name>.jar` | Starts the packaged fat jar with plain Java. This is what a Docker container will do later. |
+ 
+`mvn clean run` doesn't exist. `run` is a goal of the spring-boot plugin, so the correct form is `spring-boot:run`.
+ 
+---
+ 
+## Part 5 - Turning catalog-service into a real Spring Boot app
+ 
+### Dependencies in `catalog-service/pom.xml`
+ 
+No versions anywhere, the BOM handles them.
+ 
+````xml
+<dependencies>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-test</artifactId>
+        <scope>test</scope>
+    </dependency>
+</dependencies>
+ 
+<build>
+    <plugins>
+        <plugin>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-maven-plugin</artifactId>
+        </plugin>
+    </plugins>
+</build>
+````
+ 
+Note the plugin appears twice in the project: **declared** with a version and the `repackage` execution in the parent's `pluginManagement`, and **activated** in the child with just groupId and artifactId. Declaring does nothing by itself. The child's entry is what switches it on. I left it out of `common` on purpose, since a shared library should stay a plain jar.
+ 
+### The main class
+ 
+Folder path: `catalog-service/src/main/java/com/dprudhvi/shopstream/catalog/`
+ 
+````java
+package com.dprudhvi.shopstream.catalog;
+ 
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+ 
+@SpringBootApplication
+public class CatalogServiceApplication {
+ 
+    public static void main(String[] args) {
+        SpringApplication.run(CatalogServiceApplication.class, args);
+    }
+}
+````
+ 
+`@SpringBootApplication` goes on the **class**, not on the `main` method. I put it on the method the first time and the compiler told me the annotation wasn't applicable.
+ 
+### `application.yml`
+ 
+````yaml
+spring:
+  application:
+    name: catalog-service
+ 
+server:
+  port: 8081
+ 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+````
+ 
+Only `health` and `info` are exposed. Other actuator endpoints like `env` and `heapdump` can leak sensitive details, so they stay off.
+ 
+### Checking it runs
+ 
+````
+mvn spring-boot:run -pl catalog-service
+curl http://localhost:8081/actuator/health
+````
+ 
+Expected: `{"status":"UP"}`.
+ 
+### What the repackage step did to the jar
+ 
+After `mvn clean install` the `target/` folder has two files:
+ 
+- `catalog-service-<version>.jar` is the executable fat jar. It contains my classes, every dependency jar, and embedded Tomcat, under a `BOOT-INF` folder.
+- `catalog-service-<version>.jar.original` is the plain jar Maven built first. The Spring Boot plugin renamed it and wrote the fat jar under the normal name.
+ 
+You can see the difference with `jar tf <file> | head -20`. Only the repackaged one has `BOOT-INF`.
+ 
+---
+ 
+## Part 6 - PostgreSQL in Docker
+ 
+I didn't install Postgres on my Mac. It runs as a container.
+ 
+A container isn't a full virtual machine. It's an isolated process sharing the host's kernel with its own filesystem. On a Mac there's one extra layer, since Docker Desktop runs a small Linux VM and the containers live inside that.
+ 
+### `infra/docker-compose.yml`
+ 
+````yaml
+services:
+  postgres:
+    image: postgres:16
+    container_name: shopstream-postgres
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: catalog_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+ 
+  postgres-user:
+    image: postgres:16
+    container_name: shopstream-postgres-user
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: user_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_user_data:/var/lib/postgresql/data
+ 
+volumes:
+  postgres_data:
+  postgres_user_data:
+````
+ 
+Things I had to get my head around:
+ 
+- **`postgres:16`** is `name:tag`. The tag picks the version. An image is the read-only package, a container is a running instance of it. Like a class and an object.
+- **Two `volumes:` keys** aren't a mistake. The one inside the service is the **mount** ("this folder is backed by that volume"). The top-level one is the **declaration** (Compose requires named volumes to be declared).
+- **`/var/lib/postgresql/data`** is a path inside the container, where the image stores its files. With the named volume mounted there, the data lives in Docker's managed storage and survives the container being removed.
+- **The two port mappings** are `"5432:5432"` and `"5433:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but both can listen on 5432 inside their own containers.
+- **The `POSTGRES_*` variables** are only read the first time, when the data directory is empty. Changing them later does nothing unless you delete the volume.
+- YAML lists need the leading `- `, and `ports` / `volumes` must sit at the same level as `environment`. I nested them under `environment` once and Compose read them as environment variables.
+ 
+### Commands I use all the time
+ 
+````
+docker compose up -d          # start in the background
+docker ps                     # what's running
+docker compose stop           # stop, keep data
+docker compose down           # remove containers, KEEP volumes
+docker compose down -v        # remove containers AND volumes (data is gone)
+docker volume ls
+docker logs shopstream-postgres
+````
+ 
+I did press `docker compose down` by accident once. Nothing was lost, because the data lives in the named volumes. Only `-v` deletes them.
+ 
+### Getting into the database
+ 
+````
+docker exec -it shopstream-postgres psql -U shopstream -d catalog_db
+````
+ 
+Reading it left to right: run a command **inside an already running container** (`exec`), interactively with a terminal (`-it`), in the container named `shopstream-postgres`, and the command is the `psql` client, logged in as `shopstream` on database `catalog_db`.
+ 
+Useful inside `psql`:
+ 
+````
+\dt                  list tables
+\d product           show columns and constraints
+\x                   toggle expanded display for wide rows
+\pset pager off      stop the (END) pager from appearing
+\q                   quit
+````
+ 
+Every SQL statement needs a semicolon. If the prompt turns into `catalog_db-#`, it's waiting for more input, so type `;`.
+ 
+---
+ 
+## Part 7 - JPA, Flyway and the datasource
+ 
+### New dependencies for catalog-service
+ 
+````xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-jpa</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-validation</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.postgresql</groupId>
+    <artifactId>postgresql</artifactId>
+    <scope>runtime</scope>
+</dependency>
+<dependency>
+    <groupId>org.flywaydb</groupId>
+    <artifactId>flyway-core</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.flywaydb</groupId>
+    <artifactId>flyway-database-postgresql</artifactId>
+</dependency>
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-flyway</artifactId>
+</dependency>
+````
+ 
+The last one is a **Spring Boot 4 thing**. In Boot 3, `flyway-core` alone was enough to trigger auto-configuration. In Boot 4 it isn't. I only found this out because Flyway silently did nothing: the app started, health said UP, and no tables appeared. Adding `spring-boot-starter-flyway` fixed it. The driver is `runtime` scope because my code never calls it directly. Flyway 10+ also needs `flyway-database-postgresql` as a separate module.
+ 
+### Datasource config
+ 
+````yaml
+spring:
+  application:
+    name: catalog-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/catalog_db
+    username: shopstream
+    password: shopstream
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+````
+ 
+- **`ddl-auto: validate`**: Hibernate only checks that my entities match the tables. It never changes the schema. Flyway owns the schema.
+- **`open-in-view: false`**: stops Spring holding a database connection for the entire web request, including JSON serialization. That hurts under load.
+- **`localhost`** works because my app runs on the Mac and Postgres is published on the Mac's port. When the app itself goes into a container, the host will become the service name instead.
+- The password is committed to git. That's acceptable for a throwaway local value. Later it moves to environment variables and Kubernetes secrets.
+ 
+### The migration
+ 
+`catalog-service/src/main/resources/db/migration/V1__create_product_table.sql`
+ 
+````sql
+CREATE TABLE product (
+    id BIGSERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    description TEXT,
+    price NUMERIC(10,2) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+````
+ 
+Notes:
+ 
+- The file name is strict: capital `V`, version, **two underscores**, description. One underscore or a lowercase `v` and Flyway silently ignores the file.
+- `NUMERIC(10,2)` for money, never a float. Postgres has no `NUMBER` or `DATETIME`, those are Oracle and MySQL types.
+- In a column definition the order is type, then `DEFAULT`, then `NOT NULL`.
+- **Never edit a migration after it has run.** Flyway stores a checksum of each applied file in `flyway_schema_history`, and a changed file makes startup fail. Fixes go in a new `V2__...sql`.
+ 
+To check it ran: `SELECT * FROM flyway_schema_history;` should show version 1 with `success = t`.
+ 
+---
+ 
+## Part 8 - The layers
+ 
+This is the vertical slice every service will copy.
+ 
+````mermaid
+flowchart LR
+    C["curl / client"] -->|HTTP| CT["Controller<br/>HTTP only, no logic"]
+    CT --> SV["Service<br/>business logic,<br/>transactions"]
+    SV --> RP["Repository<br/>Spring Data JPA"]
+    RP --> DB[("PostgreSQL")]
+    DB --> RP
+    RP --> SV
+    SV --> CT
+    CT --> C
+````
+ 
+The controller never touches the repository. The service owns the transaction boundary and later the business rules, so when the saga arrives there's one obvious place for them.
+ 
+Packages under `com.dprudhvi.shopstream.catalog`: `entity`, `repository`, `dto`, `service`, `controller`, `exception`.
+ 
+### Entity
+ 
+````java
+@Entity
+@Table(name = "product")
+public class Product {
+ 
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    private String name;
+    private String description;
+    private BigDecimal price;
+ 
+    @Generated(event = EventType.INSERT)
+    @Column(name = "created_at", insertable = false, updatable = false)
+    private Instant createdAt;
+ 
+    public Product() {}
+ 
+    // getters and setters
+}
+````
+ 
+Points I'd forget otherwise:
+ 
+- JPA annotations come from **`jakarta.persistence`**, never `javax.persistence`.
+- `IDENTITY` matches how `BIGSERIAL` works: the database generates the id.
+- `price` is `BigDecimal`.
+- `createdAt` is filled by the database default, so I mark it not insertable and not updatable. But then after `save`, the Java object still has `createdAt == null`. The fix is `@Generated(event = EventType.INSERT)` from **`org.hibernate.annotations.Generated`** (not the `javax` or `jakarta.annotation` ones that VS Code offers first), which makes Hibernate read the value back after the insert.
+- The no-arg constructor must be **public**, otherwise `new Product()` doesn't compile from the service package.
+- Fields start lowercase. I wrote `Description` once and it only worked by accident of the naming strategy.
+ 
+### Repository
+ 
+````java
+public interface ProductRepository extends JpaRepository<Product, Long> {
+}
+````
+ 
+No implementation. At startup Spring Data scans for interfaces extending its repository types and generates a working implementation as a proxy. It must be `public`, and no `@Repository` annotation is needed.
+ 
+### DTOs as records
+ 
+````java
+public record ProductRequest(
+        @NotBlank @Size(max = 255) String name,
+        String description,
+        @NotNull @Positive BigDecimal price) {}
+ 
+public record ProductResponse(
+        Long id, String name, String description, BigDecimal price, Instant createdAt) {}
+````
+ 
+I first wrote these as classes with private fields and a constructor. Jackson couldn't serialize them because there were no getters. A record gives the constructor, accessors, `equals`, `hashCode` and `toString` in one line, and Jackson handles it. DTOs exist so the API isn't welded to the table: I choose what leaves the system.
+ 
+### Service
+ 
+````java
+@Service
+public class ProductService {
+ 
+    private final ProductRepository repository;
+ 
+    public ProductService(ProductRepository repository) {
+        this.repository = repository;
+    }
+ 
+    @Transactional
+    public ProductResponse create(ProductRequest request) {
+        Product product = new Product();
+        apply(request, product);
+        return toResponse(repository.saveAndFlush(product));
+    }
+ 
+    @Transactional(readOnly = true)
+    public ProductResponse getById(Long id) {
+        return toResponse(repository.findById(id)
+                .orElseThrow(() -> new ProductNotFoundException(id)));
+    }
+ 
+    @Transactional(readOnly = true)
+    public List<ProductResponse> list() {
+        return repository.findAll().stream().map(this::toResponse).toList();
+    }
+ 
+    @Transactional
+    public ProductResponse update(Long id, ProductRequest request) {
+        Product product = repository.findById(id)
+                .orElseThrow(() -> new ProductNotFoundException(id));
+        apply(request, product);
+        return toResponse(repository.saveAndFlush(product));
+    }
+ 
+    @Transactional
+    public void delete(Long id) {
+        if (!repository.existsById(id)) {
+            throw new ProductNotFoundException(id);
+        }
+        repository.deleteById(id);
+    }
+ 
+    private ProductResponse toResponse(Product p) {
+        return new ProductResponse(p.getId(), p.getName(), p.getDescription(),
+                p.getPrice(), p.getCreatedAt());
+    }
+ 
+    private void apply(ProductRequest request, Product product) {
+        product.setName(request.name());
+        product.setPrice(request.price());
+        product.setDescription(request.description());
+    }
+}
+````
+ 
+Things that tripped me up:
+ 
+- **Constructor injection** with a single constructor needs no `@Autowired`. It's preferred over field injection because the dependency can be `final` and the class is trivially testable.
+- My first `update` created `new Product()`, which has no id, so it **inserted a second row** instead of updating. Update has to load the existing entity, change it, and save that.
+- `apply` is `void` and takes the entity as a parameter. It modifies the object in place, so both `create` and `update` can reuse it.
+- `saveAndFlush` takes one entity. `saveAll` is the bulk version. I kept it one at a time because a REST create is naturally one resource, and bulk raises awkward questions (what if item 3 of 10 fails validation?). Also, `IDENTITY` ids disable Hibernate's insert batching, so a real bulk path would need a different approach.
+- `@Transactional(readOnly = true)` on reads, plain `@Transactional` on writes.
+ 
+### Controller
+ 
+````java
+@RestController
+@RequestMapping("/api/products")
+public class ProductController {
+ 
+    private final ProductService service;
+ 
+    public ProductController(ProductService service) {
+        this.service = service;
+    }
+ 
+    @PostMapping
+    public ResponseEntity<ProductResponse> create(@Valid @RequestBody ProductRequest request) {
+        ProductResponse response = service.create(request);
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(response.id())
+                .toUri();
+        return ResponseEntity.created(location).body(response);
+    }
+ 
+    @GetMapping("/{id}")
+    public ProductResponse getById(@PathVariable Long id) {
+        return service.getById(id);
+    }
+ 
+    @GetMapping
+    public List<ProductResponse> list() {
+        return service.list();
+    }
+ 
+    @PutMapping("/{id}")
+    public ProductResponse update(@PathVariable Long id,
+                                  @Valid @RequestBody ProductRequest request) {
+        return service.update(id, request);
+    }
+ 
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id) {
+        service.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+}
+````
+ 
+`@Valid` is what actually triggers the validation annotations on the record. Without it they're ignored. Status codes: 201 with a `Location` header on create, 200 on reads and update, 204 on delete.
+ 
+### Trying it with curl
+ 
+````
+curl -i -X POST http://localhost:8081/api/products -H "Content-Type: application/json" -d '{"name":"Keyboard","description":"Mechanical","price":4500.00}'
+curl -i http://localhost:8081/api/products
+curl -i http://localhost:8081/api/products/1
+curl -i -X PUT http://localhost:8081/api/products/1 -H "Content-Type: application/json" -d '{"name":"Keyboard Pro","description":"Updated","price":5200.00}'
+curl -i -X DELETE http://localhost:8081/api/products/1
+````
+ 
+To see the rows in the database:
+ 
+````
+docker exec -it shopstream-postgres psql -U shopstream -d catalog_db -c "SELECT * FROM product;"
+````
+ 
+---
+ 
+## Part 9 - Error handling
+ 
+One class turns exceptions into consistent HTTP responses, using Spring's `ProblemDetail` (the standard RFC 9457 error shape).
+ 
+````java
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+ 
+    @ExceptionHandler(ProductNotFoundException.class)
+    public ProblemDetail handleNotFound(ProductNotFoundException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+        problem.setTitle("Product Not Found");
+        return problem;
+    }
+ 
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail handleInvalidInput(MethodArgumentNotValidException ex) {
+        ProblemDetail problem = ProblemDetail.forStatus(HttpStatus.BAD_REQUEST);
+        problem.setTitle("Validation failed");
+        problem.setDetail("One or more fields are invalid");
+        Map<String, String> errors = ex.getFieldErrors().stream().collect(
+                Collectors.toMap(FieldError::getField,
+                        e -> e.getDefaultMessage() != null ? e.getDefaultMessage() : "Invalid value",
+                        (existing, replacement) -> existing));
+        problem.setProperty("errors", errors);
+        return problem;
+    }
+}
+````
+ 
+The merge function `(existing, replacement) -> existing` stops a crash when one field fails two constraints. And `ProductNotFoundException` is just a `RuntimeException` whose constructor takes the id and builds a message.
+ 
+A malformed JSON body throws a different exception (`HttpMessageNotReadableException`) and doesn't reach the 400 handler above. Spring's default handles it for now.
+ 
+---
+ 
+## Part 10 - Testing
+ 
+Three layers, each answering a different question.
+ 
+````mermaid
+flowchart TB
+    A["Integration test<br/>Testcontainers + real Postgres<br/>few, slow, high confidence"]
+    B["Web slice test<br/>@WebMvcTest + MockMvc<br/>HTTP behaviour, no database"]
+    C["Unit tests<br/>Mockito, no Spring<br/>many, milliseconds"]
+    A --- B --- C
+````
+ 
+### Who provides what
+ 
+Everything arrives through one dependency, `spring-boot-starter-test`:
+ 
+- **JUnit 5 (Jupiter)** is the test framework. It finds and runs tests.
+- **Mockito** creates the fake objects (`@Mock`, `when(...)`, `verify(...)`).
+- **`mockito-junit-jupiter`** is the bridge: `@ExtendWith(MockitoExtension.class)` tells JUnit to let Mockito create the mocks before each test.
+- **`maven-surefire-plugin`** is what runs them during the `test` phase, which is why `mvn clean install` runs the tests too.
+ 
+### Unit tests (no Spring)
+ 
+`ProductServiceTest` mocks the repository. It's a plain Java test, so it runs in milliseconds. It uses Arrange, Act, Assert, and covers all five service methods including the failure paths.
+ 
+Techniques worth remembering:
+ 
+- `ArgumentCaptor<Product>` lets me check what the service handed to `saveAndFlush`. That proves `apply` copied the request fields, and that the id was still null at that point (the database assigns it later).
+- `thenAnswer(inv -> inv.getArgument(0))` makes the mock return whatever was passed in, like a real save.
+- `verify(repository, never()).saveAndFlush(any())` proves the service stopped at the 404.
+- `assertThrows` returns the exception, so I can check the message too.
+- `BigDecimal` equality uses `equals`, so `4500.00` and `4500.0` differ. Build expected values with the same scale.
+- Mockito's strict stubs fail a test that stubs something never used (`UnnecessaryStubbingException`).
+- Test data comes from small private factory methods that return a **fresh** object each call. A shared mutable field would let tests affect each other. (`@TestFactory` in JUnit is something else entirely, it generates dynamic tests.)
+ 
+I set ids on test entities because the mocked repository isn't a database, so I'm playing its role. Production code never sets the id.
+ 
+### Web slice tests
+ 
+`ProductControllerTest` uses `@WebMvcTest(ProductController.class)`. It loads only the web layer: controllers, JSON conversion, validation, and the `@RestControllerAdvice`. The service is replaced with `@MockitoBean`. This is why it needs a Spring context while the service test doesn't: routing, `@Valid`, JSON and exception handlers only exist inside a context.
+ 
+`MockMvc` sends fake HTTP requests straight into Spring MVC, no Tomcat and no port. `post`, `get`, `put`, `delete` are **static imports** from `MockMvcRequestBuilders`, which is why VS Code didn't suggest them until the import existed.
+ 
+Cases covered: create 201 with `Location`, create 400 with field errors, get found, get 404, list, update 200, update 400, update 404, delete 204. I originally forgot PUT, which is exactly the kind of gap a coverage list catches.
+ 
+In tests the `Location` header is `http://localhost/api/products/1` (no port), so I assert with `endsWith`.
+ 
+### Integration tests with Testcontainers
+ 
+`ProductIntegrationTest` starts a real throwaway Postgres container from inside the test:
+ 
+````java
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers
+class ProductIntegrationTest {
+ 
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16");
+ 
+    @Autowired
+    private MockMvc mockMvc;
+    // full lifecycle: create -> read -> update -> read -> delete -> 404
+}
+````
+ 
+`@ServiceConnection` overrides the datasource, so the test never touches my compose database. On startup Flyway runs V1 against the fresh container and Hibernate validates against it, so a broken migration or an entity/column mismatch fails the whole class. It also proves `createdAt` comes back non-null, which verifies the `@Generated` fix. Docker Desktop must be running.
+ 
+### Spring Boot 4 differences I ran into
+ 
+Spring Boot 4 split the test support into per-technology modules, so Boot 3 muscle memory doesn't work:
+ 
+| Thing | Boot 4 form |
+|---|---|
+| Web test starter | `spring-boot-starter-webmvc-test` (test scope) |
+| `@WebMvcTest` | `org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest` |
+| `@AutoConfigureMockMvc` | same package, `...webmvc.test.autoconfigure` |
+| `@MockitoBean` | `org.springframework.test.context.bean.override.mockito.MockitoBean` |
+| Testcontainers Postgres | `org.testcontainers.postgresql.PostgreSQLContainer` |
+| Testcontainers artifacts | `testcontainers-junit-jupiter`, `testcontainers-postgresql` |
+| Jackson | version 3, new package names, so I used plain JSON strings in tests |
+ 
+---
+ 
+## Part 11 - user-service: registration, login, JWT
+ 
+### New module, own database
+ 
+Each service owns its data, so `user-service` gets its own Postgres (the second compose entry above): container `shopstream-postgres-user`, database `user_db`, host port **5433**.
+ 
+Its `application.yml` is the same shape as catalog's, with port **8082** and the datasource pointing at `jdbc:postgresql://localhost:5433/user_db`, plus:
+ 
+````yaml
+app:
+  jwt:
+    secret: ${JWT_SECRET:local-dev-secret-change-me-at-least-32-bytes-long}
+    expiry-minutes: 60
+````
+ 
+`${NAME:default}` means "use the environment variable if set, otherwise this default". HS256 needs a key of at least 32 bytes. The default is for local use only, a real secret never goes in git.
+ 
+### Dependencies worth noting
+ 
+On top of the same set as catalog (web, actuator, data-jpa, validation, flyway trio, postgres driver):
+ 
+- `spring-boot-starter-security`
+- `spring-boot-starter-oauth2-resource-server` for the Nimbus JOSE library that creates and verifies tokens. Compile scope, **not** test, because the login code in `src/main` uses it.
+- Test scope: `org.springframework.security:spring-security-test` (its groupId is `org.springframework.security`, not `org.springframework.boot`), `spring-boot-starter-webmvc-test`, `spring-boot-starter-security-test`, and the Testcontainers trio.
+ 
+### Migration
+ 
+`user-service/src/main/resources/db/migration/V1__create_users_table.sql`
+ 
+````sql
+CREATE TABLE users (
+    id BIGSERIAL PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash VARCHAR(100) NOT NULL,
+    role VARCHAR(30) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+````
+ 
+The table is `users` because `user` is a reserved word in Postgres. The column is `password_hash` because I never store a password, only a hash. The `UNIQUE` on email is enforced by the database, where no race condition can bypass it. The entity maps `passwordHash` with `@Column(name = "password_hash")`, because Hibernate won't guess the underscore. `UserRepository` has `findByEmail` and `existsByEmail`, and Spring Data builds the queries from the method names.
+ 
+### Registration
+ 
+````mermaid
+flowchart TD
+    R["POST /api/auth/register"] --> V{"Valid body?"}
+    V -- no --> E400["400 with errors map"]
+    V -- yes --> N["Trim and lower-case the email"]
+    N --> X{"Email already exists?"}
+    X -- yes --> E409["409 Conflict"]
+    X -- no --> H["BCrypt hash the password"]
+    H --> S["Save user, role ROLE_USER"]
+    S --> OK["201 with id, email, role,<br/>createdAt - never the hash"]
+````
+ 
+Some decisions behind it:
+ 
+- **BCrypt** is slow and salted on purpose. You can't decrypt it, you can only hash a candidate and compare. The password is capped at 72 characters, since BCrypt only uses the first 72 bytes.
+- The `PasswordEncoder` bean is the **interface**, so the service never creates `BCryptPasswordEncoder` itself.
+- Email is normalized (trim, lower-case) before the existence check. Otherwise `A@x.com` and `a@x.com` become two accounts.
+- The code check for duplicates can lose a race between two simultaneous requests. The database `UNIQUE` constraint is the real guarantee, and catching `DataIntegrityViolationException` covers that case.
+- `UserResponse` has no password field at all.
+ 
+### Security config
+ 
+````java
+@Configuration
+public class SecurityConfig {
+ 
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        http
+            .csrf(csrf -> csrf.disable())
+            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/api/auth/**", "/actuator/health").permitAll()
+                .anyRequest().authenticated());
+        return http.build();
+    }
+ 
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+}
+````
+ 
+Spring Security locks every endpoint the moment it's on the classpath, so before this config even a correct register call returned 401. CSRF is disabled because the API is stateless and token-based, not cookie-based. `build()` throws a checked exception, hence `throws Exception`. `/api/auth/*` only matches one path segment, `/**` matches all of them.
+ 
+### JWT: how it works here
+ 
+A JWT has three dot-separated parts: header, payload, signature. The payload is only Base64-encoded, **not encrypted**, so anyone can read it and nothing secret goes in it. What anyone can't do is change it without breaking the signature.
+ 
+````mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as AuthController
+    participant S as AuthService
+    participant DB as users table
+    participant T as TokenService
+ 
+    C->>A: POST /api/auth/login (email, password)
+    A->>S: login(request)
+    S->>DB: findByEmail (normalized)
+    DB-->>S: user or nothing
+    S->>S: BCrypt matches against stored hash<br/>(or a dummy hash if no user)
+    alt wrong password or unknown email
+        S-->>A: InvalidCredentialsException
+        A-->>C: 401 same generic body
+    else match
+        S->>T: generateToken(user)
+        T-->>S: signed HS256 JWT
+        S-->>A: TokenResponse
+        A-->>C: 200 accessToken, Bearer, expiresInSeconds
+    end
+````
+ 
+`JwtConfig` creates two beans from the same secret:
+ 
+````java
+@Configuration
+public class JwtConfig {
+ 
+    @Bean
+    public JwtEncoder jwtEncoder(@Value("${app.jwt.secret}") String secret) {
+        SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        return new NimbusJwtEncoder(new ImmutableSecret<>(key));
+    }
+ 
+    @Bean
+    public JwtDecoder jwtDecoder(@Value("${app.jwt.secret}") String secret) {
+        SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+    }
+}
+````
+ 
+The encoder signs tokens at login. The decoder verifies them: signature and expiry. Nothing in user-service calls the decoder yet, but tests do, and the gateway and other services will. HS256 is symmetric, so the same key signs and verifies. That's simple, but any service holding the key could also forge tokens, which is why I'll look at RS256 (private key signs, public key verifies) when the gateway arrives.
+ 
+`TokenService` builds the claims and signs them:
+ 
+````java
+public String generateToken(User user) {
+    Instant now = Instant.now();
+    JwtClaimsSet claims = JwtClaimsSet.builder()
+            .issuer("shopstream-user-service")
+            .issuedAt(now)
+            .expiresAt(now.plus(expiryMinutes, ChronoUnit.MINUTES))
+            .subject(user.getEmail())
+            .claim("roles", List.of(user.getRole()))
+            .build();
+    return jwtEncoder.encode(JwtEncoderParameters.from(
+            JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+}
+````
+ 
+### Login details that are easy to get wrong
+ 
+````java
+@Transactional(readOnly = true)
+public TokenResponse login(LoginRequest request) {
+    String email = request.email().trim().toLowerCase();
+    User user = userRepository.findByEmail(email).orElse(null);
+    String hash = (user != null) ? user.getPasswordHash() : dummyHash;
+    boolean ok = passwordEncoder.matches(request.password(), hash);
+    if (user == null || !ok) {
+        throw new InvalidCredentialsException();
+    }
+    return new TokenResponse(tokenService.generateToken(user), "Bearer", tokenService.expirySeconds());
+}
+````
+ 
+- **One generic 401** for both "unknown email" and "wrong password". If the messages differed, an attacker could discover which emails are registered.
+- **The dummy hash** (generated once in the constructor with `passwordEncoder.encode(...)`) makes the unknown-email path do the same slow BCrypt work. Otherwise the response time leaks whether the email exists.
+- **`orElse(null)`**, not `orElseThrow`. I originally wrote `orElseThrow` followed by a null check, which made the dummy-hash branch dead code.
+- The class needs `@Service`, and the controller method needs `@Valid`, otherwise a missing email becomes a `NullPointerException` instead of a 400.
+- `matches(raw, hash)`: raw password first, stored hash second.
+ 
+### Checking a token
+ 
+I pasted a real token into jwt.io. The header decoded to `{"alg":"HS256"}`, the payload showed issuer, subject (the email), `roles: ["ROLE_USER"]`, `iat` and `exp` 3600 seconds apart, and the signature verified with my secret. Changing a single character of the secret, or editing the payload, made verification fail. That's the whole point of the signature.
+ 
+### Tests for user-service
+ 
+- `AuthServiceTest` and `UserServiceTest` (Mockito): correct token on a match, normalization, wrong password, unknown email, the hashed password (not the raw one) reaching `saveAndFlush`, duplicate email never saved.
+- `AuthControllerTest` (`@WebMvcTest` plus `@Import(SecurityConfig.class)`): 201 with no password fields, 409, 400, login 200, 401, 400 on an empty body. Without the import I'd be testing Spring's default lockdown rather than my own rules.
+- `AuthIntegrationTest` (Testcontainers): register, login, decode the token with the real `JwtDecoder`, and check subject, roles and issuer. Also a duplicate email in different case returning 409, and the two 401 bodies being exactly identical. Each test uses its own email since they share one container.
+ 
+---
+ 
+## Part 12 - Git, and the 53 MB jar I committed
+ 
+I committed a build jar because `.gitignore` didn't exist at the repo root when I first committed. GitHub warned about a 53 MB file. The fix has two parts.
+ 
+**Stop tracking it going forward** (adding to `.gitignore` doesn't affect files git already tracks):
+ 
+````
+git rm -r --cached catalog-service/target common/target
+git add .gitignore
+git commit -m "Add .gitignore and stop tracking target folders"
+git push
+````
+ 
+**Remove it from history while keeping commits**, using `git filter-repo`:
+ 
+````
+cp -R <repo> ~/Desktop/shopstream-backup        # always back up first
+brew install git-filter-repo
+git filter-repo --path-regex '(^|/)target/' --invert-paths --force
+git remote add origin <repo-url>               # filter-repo removes the remote on purpose
+git push --force origin main
+````
+ 
+Don't use the orphan-branch trick (`git checkout --orphan`), it throws all the commit history away. Leaving the jar in history is harmless apart from clone size, but it's easier to clean while the history is short.
+ 
+---
+ 
+## Part 13 - The mistakes I made, and what fixed them
+ 
+Keeping this as a table because I'll make these again.
+ 
+| What I saw | What it actually was | Fix |
+|---|---|---|
+| `version is missing` for a starter | Wrong `groupId` (I'd put the artifactId in it) | Starters are `org.springframework.boot`; `spring-security-test` is `org.springframework.security` |
+| Declared package doesn't match expected `main.java...` | VS Code didn't treat `src/main/java` as a source root | Open the root folder, clean the Java language server workspace, remove stray `.classpath` files |
+| Folder named `yourname` | I copied a placeholder literally | Rename to match the real package (`dprudhvi`) |
+| `cannot find symbol: SpringApplication` | Missing import | `org.springframework.boot.SpringApplication` |
+| `annotation interface not applicable` | `@SpringBootApplication` on the method | Put it on the class |
+| `Unable to access jarfile` | Version in jar name was `1.0-SNAPSHOT`, not `1.0.0-SNAPSHOT` | `ls target` and use the real name |
+| `services.postgres.volumes must be a array` | Missing `- ` or wrong indentation | List items start with `- ` |
+| Flyway did nothing | Boot 4 needs its own starter | Add `spring-boot-starter-flyway` |
+| `product` table never appeared | `migration` was created as a **file**, not a folder | `rm` it, `mkdir -p` the folder, put the SQL inside |
+| `NUMBER` / `DATETIME` in SQL | Oracle/MySQL types | `NUMERIC(10,2)` and `TIMESTAMP` |
+| `createdAt` null after save | Hibernate doesn't read DB defaults back | `@Generated(event = EventType.INSERT)` |
+| Update created a new row | `new Product()` has no id | Load the existing entity first, then change it |
+| `Name for argument of type [Long] not specified` | Compiled without `-parameters`; I only imported the BOM, not Boot's parent POM | `<parameters>true</parameters>` on the compiler plugin, in the parent |
+| `Not enough variable values available to expand 'id'` | `{id}` in a path with no value passed | Pass the id as the second argument |
+| `Response header 'Location' expected:[]` | Wrong `endsWith` matcher import | `org.hamcrest.Matchers.endsWith` |
+| `(END)` in psql | The output pager | `q`, or `\pset pager off` |
+| Login 401 with a healthy row | Registered with a different password than I was testing | Delete the row, register again with a known password |
+| NPE on `request.email()` | `@Valid` missing, or a broken curl body | Add `@Valid`, use a single-line curl |
+| `No qualifying bean of type HttpSecurity` in a web slice test | Boot 4 slice didn't load security auto-config | Add `spring-boot-starter-security-test` |
+| `Unable to convert claim 'iss' to URL` | `jwt.getIssuer()` returns a URL, mine is a plain string | `jwt.getClaimAsString("iss")` |
+| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 12 |
+ 
+---
+ 
+## Where things stand
+ 
+````mermaid
+flowchart LR
+    A["Maven skeleton"] --> B["catalog-service CRUD"]
+    B --> C["Postgres + Flyway"]
+    C --> D["Error handling"]
+    D --> E["Unit + slice + integration tests"]
+    E --> F["user-service: register + login + JWT"]
+    F --> G["Gateway, order, inventory, payment,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
+    style A fill:#c8e6c9
+    style B fill:#c8e6c9
+    style C fill:#c8e6c9
+    style D fill:#c8e6c9
+    style E fill:#c8e6c9
+    style F fill:#c8e6c9
+    style G fill:#eeeeee
+````
+ 
+Green is done. Grey is still ahead.
+ 
+## Quick command reference
+ 
+````
+# build everything
+mvn clean install
+ 
+# run one service
+mvn spring-boot:run -pl catalog-service
+mvn spring-boot:run -pl user-service
+ 
+# run tests for one module
+mvn clean test -pl user-service
+ 
+# infrastructure
+cd infra && docker compose up -d
+docker exec -it shopstream-postgres psql -U shopstream -d catalog_db
+docker exec -it shopstream-postgres-user psql -U shopstream -d user_db
+ 
+# health checks
+curl http://localhost:8081/actuator/health
+curl http://localhost:8082/actuator/health
+ 
+# register and log in
+curl -i -X POST http://localhost:8082/api/auth/register -H "Content-Type: application/json" -d '{"email":"useremail@gmail.com","password":"password12"}'
+curl -i -X POST http://localhost:8082/api/auth/login -H "Content-Type: application/json" -d '{"email":"useremail@gmail.com","password":"password12"}'
+````
+ 
