@@ -29,16 +29,15 @@ public class UserService {
             throw new EmailAlreadyExistsException(email);
         }
         User u = new User();
-        apply(request, u);
+        u.setEmail(email);
+        u.setPasswordHash(passwordEncoder.encode(request.password()));
+        u.setRole("ROLE_USER");
+        
         return toResponse(this.userRepository.saveAndFlush(u));
         
     } 
     private UserResponse toResponse(User user){
        return new UserResponse(user.getId(), user.getEmail(), user.getRole(), user.getCreatedAt());
     }
-    private void apply(RegisterRequest registerRequest, User u){
-        u.setEmail(registerRequest.email());
-        u.setPasswordHash(passwordEncoder.encode(registerRequest.password()));
-        u.setRole("ROLE_USER");
-    }
+    
 }
