@@ -21,6 +21,18 @@ services:
       - "5433:5432"
     volumes:
       - postgres_user_data:/var/lib/postgresql/data
+  postgres-inventory:
+    image: postgres:16
+    container_name: shopstream-postgres-inventory
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: inventory_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_inventory_data:/var/lib/postgresql/data
 volumes:
   postgres_data:
   postgres_user_data:
+  inventory_db:
