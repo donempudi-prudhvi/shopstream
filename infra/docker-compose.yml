@@ -35,4 +35,4 @@ services:
 volumes:
   postgres_data:
   postgres_user_data:
-  inventory_db:
+  postgres_inventory_data:
