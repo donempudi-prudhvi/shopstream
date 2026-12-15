@@ -1,5 +1,6 @@
 package com.dprudhvi.shopstream.inventory.service;
 
+import java.time.Instant;
 import java.util.Optional;
 
 import org.springframework.stereotype.Service;
@@ -11,6 +12,7 @@ import com.dprudhvi.shopstream.inventory.entity.Reservation;
 import com.dprudhvi.shopstream.inventory.entity.ReservationStatus;
 import com.dprudhvi.shopstream.inventory.entity.StockItem;
 import com.dprudhvi.shopstream.inventory.exception.InsufficientStockException;
+import com.dprudhvi.shopstream.inventory.exception.ReservationNotFoundException;
 import com.dprudhvi.shopstream.inventory.exception.StockNotFoundException;
 import com.dprudhvi.shopstream.inventory.repository.ReservationRepository;
 import com.dprudhvi.shopstream.inventory.repository.StockItemRepository;
@@ -18,8 +20,8 @@ import com.dprudhvi.shopstream.inventory.repository.StockItemRepository;
 @Service
 public class InventoryService {
 
-    private StockItemRepository stockItemRepository;
-    private ReservationRepository reservationRepository;
+    private final StockItemRepository stockItemRepository;
+    private final ReservationRepository reservationRepository;
 
     public InventoryService(StockItemRepository stockItemRepository, ReservationRepository reservationRepository){
         this.stockItemRepository = stockItemRepository;
@@ -54,12 +56,27 @@ public class InventoryService {
         reservation.setStatus(ReservationStatus.RESERVED);
         return  toReservationResponse(this.reservationRepository.saveAndFlush(reservation));
     }
+
+    @Transactional
+    public void release(Long orderId, Long productId){
+        Reservation reservation = this.reservationRepository.findByOrderIdAndProductId(orderId, productId).orElseThrow(()-> new ReservationNotFoundException(orderId, productId));
+        
+        if(reservation.getStatus() == ReservationStatus.RELEASED){
+            return;
+        }
+        StockItem stock = this.stockItemRepository.findById(productId).orElseThrow(()-> new StockNotFoundException(productId));
+        stock.setQuantity(stock.getQuantity()+reservation.getQuantity());
+        this.stockItemRepository.saveAndFlush(stock);
+
+        reservation.setStatus(ReservationStatus.RELEASED);
+        this.reservationRepository.saveAndFlush(reservation);
+    }
     
     private StockResponse toStockResponse(StockItem item){
         return new StockResponse(item.getProductId(), item.getQuantity());   
     }
     private ReservationResponse toReservationResponse(Reservation reservation){
-        return new ReservationResponse(reservation.getId(), reservation.getOrderId(), reservation.getProductId(), reservation.getQuantity());   
+        return new ReservationResponse(reservation.getId(), reservation.getOrderId(), reservation.getProductId(), reservation.getQuantity(), ReservationStatus.RESERVED, Instant.now());   
     }
     
 }

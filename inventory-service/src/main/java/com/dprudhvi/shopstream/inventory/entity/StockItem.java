@@ -10,7 +10,7 @@ import jakarta.persistence.Version;
 @Table(name = "stock_item")
 public class StockItem {
     @Id 
-    private long productId;
+    private Long productId;
 
     @Column(name = "available_quantity", nullable = false)
     private int quantity;
@@ -23,11 +23,11 @@ public class StockItem {
 
     }
 
-    public long getProductId() {
+    public Long getProductId() {
         return productId;
     }
 
-    public void setProductId(long productId) {
+    public void setProductId(Long productId) {
         this.productId = productId;
     }
 
