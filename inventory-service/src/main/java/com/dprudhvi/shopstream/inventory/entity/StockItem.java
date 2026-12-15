@@ -10,25 +10,25 @@ import jakarta.persistence.Version;
 @Table(name = "stock_item")
 public class StockItem {
     @Id 
-    private int product_id;
+    private long productId;
 
     @Column(name = "available_quantity", nullable = false)
     private int quantity;
     
     @Version
     @Column(name = "version", nullable=false)
-    private int version;
+    private Long version;
 
     public StockItem(){
 
     }
 
-    public int getProduct_id() {
-        return product_id;
+    public long getProductId() {
+        return productId;
     }
 
-    public void setProduct_id(int product_id) {
-        this.product_id = product_id;
+    public void setProductId(long productId) {
+        this.productId = productId;
     }
 
     public int getQuantity() {
@@ -39,13 +39,13 @@ public class StockItem {
         this.quantity = quantity;
     }
 
-    public int getVersion() {
+    public Long getVersion() {
         return version;
     }
 
-    public void setVersion(int version) {
+    public void setVersion(Long version) {
         this.version = version;
     }
-
+    
     
 }

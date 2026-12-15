@@ -1,6 +1,7 @@
 package com.dprudhvi.shopstream.inventory.repository;
 
-import org.hibernate.internal.util.Optional;
+import java.util.Optional;
+
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import com.dprudhvi.shopstream.inventory.entity.Reservation;
