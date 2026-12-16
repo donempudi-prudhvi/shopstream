@@ -1,6 +1,5 @@
 package com.dprudhvi.shopstream.inventory.service;
 
-import java.time.Instant;
 import java.util.Optional;
 
 import org.springframework.stereotype.Service;
@@ -76,7 +75,7 @@ public class InventoryService {
         return new StockResponse(item.getProductId(), item.getQuantity());   
     }
     private ReservationResponse toReservationResponse(Reservation reservation){
-        return new ReservationResponse(reservation.getId(), reservation.getOrderId(), reservation.getProductId(), reservation.getQuantity(), ReservationStatus.RESERVED, Instant.now());   
+        return new ReservationResponse(reservation.getId(), reservation.getOrderId(), reservation.getProductId(), reservation.getQuantity(), reservation.getStatus(), reservation.getCreatedAt());   
     }
     
 }

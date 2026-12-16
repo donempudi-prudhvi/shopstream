@@ -5,6 +5,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.dprudhvi.shopstream.inventory.dto.ReservationRequest;
 import com.dprudhvi.shopstream.inventory.dto.ReservationResponse;
+import com.dprudhvi.shopstream.inventory.dto.StockRequest;
 import com.dprudhvi.shopstream.inventory.dto.StockResponse;
 import com.dprudhvi.shopstream.inventory.service.InventoryService;
 
@@ -29,9 +30,9 @@ public class InventoryController {
     }
 
     @PutMapping("/{productId}")
-    public ResponseEntity<StockResponse> stockUp(@PathVariable Long productId, @Valid int quantity) {
-        StockResponse response =  this.service.setStock(productId, quantity);
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    public ResponseEntity<StockResponse> stockUp(@PathVariable Long productId, @Valid @RequestBody StockRequest request) {
+        StockResponse response =  this.service.setStock(productId, request.quantity());
+        return ResponseEntity.status(HttpStatus.OK).body(response);
     }
     
     @PostMapping("/reservations")

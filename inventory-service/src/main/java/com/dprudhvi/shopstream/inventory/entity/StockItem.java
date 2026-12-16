@@ -13,7 +13,7 @@ public class StockItem {
     private Long productId;
 
     @Column(name = "available_quantity", nullable = false)
-    private int quantity;
+    private Integer quantity;
     
     @Version
     @Column(name = "version", nullable=false)
@@ -31,11 +31,11 @@ public class StockItem {
         this.productId = productId;
     }
 
-    public int getQuantity() {
+    public Integer getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(int quantity) {
+    public void setQuantity(Integer quantity) {
         this.quantity = quantity;
     }
 

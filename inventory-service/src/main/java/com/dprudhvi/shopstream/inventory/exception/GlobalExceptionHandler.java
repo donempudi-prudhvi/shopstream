@@ -3,6 +3,7 @@ package com.dprudhvi.shopstream.inventory.exception;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -14,7 +15,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class GlobalExceptionHandler{
    
     @ExceptionHandler(InsufficientStockException.class)
-    public ProblemDetail handleInsuffientStockException(InsufficientStockException ex){
+    public ProblemDetail handleInsufficientStockException(InsufficientStockException ex){
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
         problemDetail.setTitle("Insufficient Stock");
         return problemDetail;
@@ -44,7 +45,7 @@ public class GlobalExceptionHandler{
         return problemDetail;
     }
 
-        @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleInvalidInput(MethodArgumentNotValidException ex){
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(
             HttpStatus.BAD_REQUEST, 
@@ -59,6 +60,14 @@ public class GlobalExceptionHandler{
         
         problemDetail.setProperty("errors", fieldErrors);
         return problemDetail;
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ProblemDetail handleDataIntegrity(DataIntegrityViolationException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT, "The request conflicts with existing data. Please retry.");
+        problem.setTitle("Data Conflict");
+        return problem;
     }
     
 }

@@ -23,7 +23,7 @@ public class Reservation {
     private Long id;
     private Long orderId;
     private Long productId;
-    private int quantity;
+    private Integer quantity;
     
     @Enumerated(EnumType.STRING)
     private ReservationStatus status;
@@ -60,11 +60,11 @@ public class Reservation {
         this.productId = productId;
     }
 
-    public int getQuantity() {
+    public Integer getQuantity() {
         return quantity;
     }
 
-    public void setQuantity(int quantity) {
+    public void setQuantity(Integer quantity) {
         this.quantity = quantity;
     }
 
