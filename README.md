@@ -133,7 +133,7 @@ The project is called **ShopStream**. The idea is a set of small services that t
 | `catalog-service` | products, CRUD over REST | 8081 |
 | `user-service` | registration, login, issues JWTs | 8082 |
 | `order-service` | creates orders, owns the saga (later) | - |
-| `inventory-service` | stock reservation (later) | - |
+| `inventory-service` | stock levels, idempotent reserve and release | 8083 |
 | `payment-service` | simulated payments (later) | - |
 | `notification-service` | consumes events, "sends" emails (later) | - |
 | `api-gateway` | single entry point (later) | - |
@@ -147,6 +147,7 @@ Where I've got to so far:
 - Maven multi-module skeleton, written by hand
 - `catalog-service`: full CRUD on PostgreSQL, Flyway migrations, validation, error handling, three layers of tests
 - `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
+- `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues (tests still to write)
 - Git history cleaned up
  
 ## The big picture first
@@ -472,10 +473,23 @@ services:
       - "5433:5432"
     volumes:
       - postgres_user_data:/var/lib/postgresql/data
+
+  postgres-inventory:
+    image: postgres:16
+    container_name: shopstream-postgres-inventory
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: inventory_db
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_inventory_data:/var/lib/postgresql/data
  
 volumes:
   postgres_data:
   postgres_user_data:
+  postgres_inventory_data:
 ````
  
 Things I had to get my head around:
@@ -483,7 +497,7 @@ Things I had to get my head around:
 - **`postgres:16`** is `name:tag`. The tag picks the version. An image is the read-only package, a container is a running instance of it. Like a class and an object.
 - **Two `volumes:` keys** aren't a mistake. The one inside the service is the **mount** ("this folder is backed by that volume"). The top-level one is the **declaration** (Compose requires named volumes to be declared).
 - **`/var/lib/postgresql/data`** is a path inside the container, where the image stores its files. With the named volume mounted there, the data lives in Docker's managed storage and survives the container being removed.
-- **The two port mappings** are `"5432:5432"` and `"5433:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but both can listen on 5432 inside their own containers.
+- **The port mappings** are `"5432:5432"`, `"5433:5432"` and `"5434:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but each can listen on 5432 inside its own container.
 - **The `POSTGRES_*` variables** are only read the first time, when the data directory is empty. Changing them later does nothing unless you delete the volume.
 - YAML lists need the leading `- `, and `ports` / `volumes` must sit at the same level as `environment`. I nested them under `environment` once and Compose read them as environment variables.
  
@@ -1010,7 +1024,8 @@ public class SecurityConfig {
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/api/auth/**", "/actuator/health").permitAll()
-                .anyRequest().authenticated());
+                .anyRequest().authenticated())
+            .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
         return http.build();
     }
  
@@ -1022,6 +1037,8 @@ public class SecurityConfig {
 ````
  
 Spring Security locks every endpoint the moment it's on the classpath, so before this config even a correct register call returned 401. CSRF is disabled because the API is stateless and token-based, not cookie-based. `build()` throws a checked exception, hence `throws Exception`. `/api/auth/*` only matches one path segment, `/**` matches all of them.
+
+The `oauth2ResourceServer` line came later, while I was securing inventory-service. Without it nothing in user-service reads the `Authorization` header, so any endpoint outside `/api/auth/**` would reject even a valid token. Nobody noticed at first because register and login are both under `permitAll()`. With the line in place, a filter takes the Bearer token, hands it to the `JwtDecoder` bean below, and marks the request as authenticated when it checks out.
  
 ### JWT: how it works here
  
@@ -1071,7 +1088,7 @@ public class JwtConfig {
 }
 ````
  
-The encoder signs tokens at login. The decoder verifies them: signature and expiry. Nothing in user-service calls the decoder yet, but tests do, and the gateway and other services will. HS256 is symmetric, so the same key signs and verifies. That's simple, but any service holding the key could also forge tokens, which is why I'll look at RS256 (private key signs, public key verifies) when the gateway arrives.
+The encoder signs tokens at login. The decoder verifies them: signature and expiry. The resource-server filter in `SecurityConfig` uses it for every protected request, and the integration test uses it to read a real token. inventory-service builds its own decoder from the same secret (Part 12). HS256 is symmetric, so the same key signs and verifies. That's simple, but any service holding the key could also forge tokens, which is why I'll look at RS256 (private key signs, public key verifies) when the gateway arrives.
  
 `TokenService` builds the claims and signs them:
  
@@ -1124,7 +1141,225 @@ I pasted a real token into jwt.io. The header decoded to `{"alg":"HS256"}`, the 
  
 ---
  
-## Part 12 - Git, and the 53 MB jar I committed
+## Part 12 - inventory-service: stock, reservations, and checking JWTs
+
+### What it does
+
+inventory-service knows how many units of each product are available, and lets an order hold some of them. Later the order saga will call it: reserve stock when an order is placed, release it if payment fails. Two rules shape everything:
+
+- **Stock must never go negative**, even when two orders grab the last unit at the same moment.
+- **Reserve and release must be idempotent.** In a distributed system a caller retries when it doesn't get an answer, so the same request can arrive twice. Reserving twice must not take stock twice, and releasing twice must not give it back twice.
+
+### New module, own database
+
+Same recipe as user-service: `inventory-service` added to the parent's `<modules>`, its own Postgres container (`shopstream-postgres-inventory`, database `inventory_db`, host port **5434**, the third compose entry in Part 6), and the app on port **8083**. The pom has the same set as user-service, including `spring-boot-starter-security` and `spring-boot-starter-oauth2-resource-server`.
+
+### Migration
+
+`inventory-service/src/main/resources/db/migration/V1__create_inventory_tables.sql`
+
+````sql
+CREATE TABLE stock_item(
+    product_id BIGINT PRIMARY KEY,
+    available_quantity INT NOT NULL CHECK (available_quantity >= 0),
+    version BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE reservation(
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    quantity INT NOT NULL CHECK (quantity > 0),
+    status VARCHAR(20) NOT NULL DEFAULT 'RESERVED' CHECK (status IN ('RESERVED', 'RELEASED')),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    UNIQUE (order_id, product_id)
+);
+````
+
+- **`product_id` is the primary key** of `stock_item`. One row per product, and the id comes from catalog, so it isn't generated here.
+- **No foreign key to catalog's `product` table.** It lives in another service's database, and a database can't point into another one. Keeping the ids consistent is the services' job.
+- **`CHECK (available_quantity >= 0)`** is the last line of defence. Even if my code had a bug, Postgres would refuse a negative stock level.
+- **`UNIQUE (order_id, product_id)`** is what makes reserve idempotent at the database level: one order can hold one reservation per product, full stop.
+- **`version`** is for optimistic locking, explained next.
+
+### Entities
+
+- `StockItem`: `@Id Long productId`, `Integer quantity` mapped with `@Column(name = "available_quantity")`, and `@Version Long version`.
+- `Reservation`: `@Id @GeneratedValue(strategy = GenerationType.IDENTITY) Long id`, `Long orderId`, `Long productId`, `Integer quantity`, a `ReservationStatus` enum (`RESERVED`, `RELEASED`) stored with `@Enumerated(EnumType.STRING)`, and `createdAt` filled by the database with `@Generated(event = EventType.INSERT)`.
+
+Wrapper types (`Long`, `Integer`) everywhere in entities and DTOs. A primitive can't be null, so a missing value silently becomes `0` instead of failing loudly.
+
+### Optimistic locking with `@Version`
+
+Two requests read the same stock row (say 1 unit left), both decide there's enough, both subtract. Without protection the second write overwrites the first and I've sold the same unit twice.
+
+With `@Version`, Hibernate adds the version to every update: `UPDATE stock_item SET available_quantity = ?, version = version + 1 WHERE product_id = ? AND version = ?`. The first request wins and bumps the version. The second request's `WHERE` matches nothing, Hibernate notices zero rows changed and throws `OptimisticLockingFailureException`, which my handler turns into a 409. Nothing is locked while the requests run, so it's cheap when conflicts are rare.
+
+### Service
+
+````java
+@Transactional
+public ReservationResponse reserve(Long orderId, Long productId, int quantity) {
+    Optional<Reservation> existing = reservationRepository.findByOrderIdAndProductId(orderId, productId);
+    if (existing.isPresent()) {
+        return toReservationResponse(existing.get());       // retry: answer again, change nothing
+    }
+    StockItem stock = stockItemRepository.findById(productId)
+            .orElseThrow(() -> new StockNotFoundException(productId));
+    if (stock.getQuantity() < quantity) {
+        throw new InsufficientStockException(productId, quantity, stock.getQuantity());
+    }
+    stock.setQuantity(stock.getQuantity() - quantity);
+    stockItemRepository.saveAndFlush(stock);
+
+    Reservation reservation = new Reservation();
+    reservation.setOrderId(orderId);
+    reservation.setProductId(productId);
+    reservation.setQuantity(quantity);
+    reservation.setStatus(ReservationStatus.RESERVED);
+    return toReservationResponse(reservationRepository.saveAndFlush(reservation));
+}
+
+@Transactional
+public void release(Long orderId, Long productId) {
+    Reservation reservation = reservationRepository.findByOrderIdAndProductId(orderId, productId)
+            .orElseThrow(() -> new ReservationNotFoundException(orderId, productId));
+    if (reservation.getStatus() == ReservationStatus.RELEASED) {
+        return;                                               // already given back once
+    }
+    StockItem stock = stockItemRepository.findById(productId)
+            .orElseThrow(() -> new StockNotFoundException(productId));
+    stock.setQuantity(stock.getQuantity() + reservation.getQuantity());
+    stockItemRepository.saveAndFlush(stock);
+
+    reservation.setStatus(ReservationStatus.RELEASED);
+    reservationRepository.saveAndFlush(reservation);
+}
+````
+
+- Everything in one `@Transactional` method, so the stock change and the reservation row are saved together or not at all.
+- The existing-reservation check comes **first**. A retried reserve returns the original reservation without touching stock.
+- If two copies of the same reserve slip past that check at the same time, the `UNIQUE` constraint rejects the second insert, and the whole transaction (including its stock change) rolls back.
+- `release` adds the reserved quantity back **onto** the current stock. It never overwrites the reservation's own quantity.
+- `setStock` (for the PUT) loads the existing row or creates a new `StockItem`, then sets the quantity.
+- The response mapper copies `status` and `createdAt` from the entity. It doesn't invent them.
+
+### Endpoints
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `PUT` | `/api/inventory/{productId}` | `{"quantity": 10}` | 200 with the stock |
+| `POST` | `/api/inventory/reservations` | `{"orderId": 1, "productId": 1, "quantity": 2}` | 201 with the reservation |
+| `DELETE` | `/api/inventory/reservations/{orderId}/{productId}` | none | 204 |
+
+The request records carry the validation, and the controller uses `@Valid @RequestBody`:
+
+````java
+public record StockRequest(@NotNull @Positive Integer quantity) {}
+public record ReservationRequest(@NotNull Long orderId, @NotNull Long productId, @NotNull @Positive Integer quantity) {}
+````
+
+`@Valid` on its own does nothing. It only runs the annotations that exist on the record, and my first version had none, so a negative quantity got all the way to the database. The product id for the PUT comes from the path only, so `StockRequest` doesn't carry it a second time.
+
+### Errors
+
+Same `ProblemDetail` style as the other services, in `GlobalExceptionHandler`:
+
+| Exception | Status | When |
+|---|---|---|
+| `MethodArgumentNotValidException` | 400 with an `errors` map | missing or non-positive fields |
+| `StockNotFoundException` | 404 | no stock row for that product |
+| `ReservationNotFoundException` | 404 | releasing something never reserved |
+| `InsufficientStockException` | 409 | asking for more than is available |
+| `OptimisticLockingFailureException` | 409 | someone else changed the stock first |
+| `DataIntegrityViolationException` | 409 | a database constraint said no (e.g. the `UNIQUE` pair) |
+
+### Security: inventory only checks tokens
+
+user-service **issues** tokens. inventory-service never logs anyone in. It only **verifies** the token on each request. In Spring's terms it's an OAuth2 **resource server**.
+
+HS256 uses one shared secret, so inventory needs the exact same secret as user-service. Its `application.yml` gets:
+
+````yaml
+app:
+  jwt:
+    secret: ${JWT_SECRET:local-dev-secret-change-me-at-least-32-bytes-long}
+````
+
+Setting `JWT_SECRET` once in the shell changes it for both services together. If the two ever differ, every request gets a 401 for a bad signature.
+
+`config/AuthnConfig.java` builds only a decoder, since inventory never signs anything:
+
+````java
+@Configuration
+public class AuthnConfig {
+
+    @Bean
+    public JwtDecoder jwtDecoder(@Value("${app.jwt.secret}") String secret) {
+        SecretKeySpec secretKey = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(secretKey).macAlgorithm(MacAlgorithm.HS256).build();
+        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer("shopstream-user-service"));
+        return decoder;
+    }
+}
+````
+
+The default validators only check the time claims (expired, not yet valid). `createDefaultWithIssuer` keeps those and adds one more: `iss` must be exactly the string `TokenService` writes. So a correctly signed token from anywhere else is still rejected.
+
+`config/SecurityConfig.java`:
+
+````java
+@Bean
+public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    http
+        .csrf(csrf -> csrf.disable())
+        .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .authorizeHttpRequests(auth -> auth
+            .requestMatchers("/api/auth/**", "/actuator/health").permitAll()
+            .anyRequest().authenticated())
+        .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
+    return http.build();
+}
+````
+
+- No CSRF and no session: clients send a header token, not a cookie, and every request carries its own proof.
+- Only the health check is really public. (`/api/auth/**` came over from user-service's config; inventory has no such endpoints, so it matches nothing.) All three inventory endpoints need a token.
+- `oauth2ResourceServer(...jwt...)` adds the filter that reads `Authorization: Bearer <token>`, passes it to my `JwtDecoder`, and returns 401 with a `WWW-Authenticate` header (saying what failed) if it doesn't check out.
+- No `PasswordEncoder`, because inventory never sees a password.
+- The `roles` claim (`["ROLE_USER"]`) rides along in the token but isn't used yet. By default Spring only maps `scope` to permissions. When an admin-only rule arrives (say, only admins set stock), I'll add a `JwtAuthenticationConverter` that reads `roles` with no extra prefix.
+
+### Trying it with curl
+
+Both services have to run: user-service to hand out the token, inventory-service to check it.
+
+````
+mvn spring-boot:run -pl user-service
+mvn spring-boot:run -pl inventory-service
+````
+
+Then, in a third terminal:
+
+````
+curl -s -X POST localhost:8082/api/auth/register -H 'Content-Type: application/json' -d '{"email":"test@shopstream.dev","password":"password123"}'
+
+TOKEN=$(curl -s -X POST localhost:8082/api/auth/login -H 'Content-Type: application/json' -d '{"email":"test@shopstream.dev","password":"password123"}' | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')
+
+# no token: 401
+curl -i -X PUT localhost:8083/api/inventory/1 -H 'Content-Type: application/json' -d '{"quantity":10}'
+
+# with the token: 200
+curl -i -X PUT localhost:8083/api/inventory/1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"quantity":10}'
+````
+
+### Still to do here
+
+- curl checks for the business rules: reserving twice leaves stock unchanged, too much stock gives 409, releasing twice restores once.
+- Mockito unit tests for the service, a `@WebMvcTest` slice with `@Import({SecurityConfig.class, AuthnConfig.class})`, and a Testcontainers integration test.
+- A concurrency test: two threads reserve the last unit, exactly one wins.
+
+---
+
+## Part 13 - Git, and the 53 MB jar I committed
  
 I committed a build jar because `.gitignore` didn't exist at the repo root when I first committed. GitHub warned about a 53 MB file. The fix has two parts.
  
@@ -1151,7 +1386,7 @@ Don't use the orphan-branch trick (`git checkout --orphan`), it throws all the c
  
 ---
  
-## Part 13 - The mistakes I made, and what fixed them
+## Part 14 - The mistakes I made, and what fixed them
  
 Keeping this as a table because I'll make these again.
  
@@ -1177,7 +1412,14 @@ Keeping this as a table because I'll make these again.
 | NPE on `request.email()` | `@Valid` missing, or a broken curl body | Add `@Valid`, use a single-line curl |
 | `No qualifying bean of type HttpSecurity` in a web slice test | Boot 4 slice didn't load security auto-config | Add `spring-boot-starter-security-test` |
 | `Unable to convert claim 'iss' to URL` | `jwt.getIssuer()` returns a URL, mine is a plain string | `jwt.getClaimAsString("iss")` |
-| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 12 |
+| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 13 |
+| Releasing a reservation gave back the wrong amount | `release` overwrote the reservation's quantity instead of adding it to stock | `stock.setQuantity(stock.getQuantity() + reservation.getQuantity())` |
+| Reservation id was never filled in | No generation strategy on the `@Id` | `@GeneratedValue(strategy = GenerationType.IDENTITY)` with a `Long` id, to match `BIGSERIAL` |
+| PUT with a JSON body didn't bind | Bare `int quantity` parameter, no `@RequestBody` | A `StockRequest` record with `@Valid @RequestBody` |
+| A released reservation came back as `RESERVED` with a fresh timestamp | The mapper hard-coded `RESERVED` and `Instant.now()` | Copy `getStatus()` and `getCreatedAt()` from the entity |
+| Negative quantity reached the database and came back as 409 | `@Valid` on a record with no constraint annotations does nothing | `@NotNull @Positive Integer` on the request records |
+| inventory-service had security on the classpath but no config | Spring's default lockdown would 401 every call | A stateless `SecurityFilterChain` with `oauth2ResourceServer(jwt)` |
+| user-service couldn't accept tokens outside `/api/auth/**` | `JwtDecoder` bean existed but nothing used it | Add `.oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))` |
  
 ---
  
@@ -1190,17 +1432,19 @@ flowchart LR
     C --> D["Error handling"]
     D --> E["Unit + slice + integration tests"]
     E --> F["user-service: register + login + JWT"]
-    F --> G["Gateway, order, inventory, payment,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
+    F --> H["inventory-service: reserve + release,<br/>JWT-protected"]
+    H --> G["Gateway, order, payment,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
     style A fill:#c8e6c9
     style B fill:#c8e6c9
     style C fill:#c8e6c9
     style D fill:#c8e6c9
     style E fill:#c8e6c9
     style F fill:#c8e6c9
+    style H fill:#fff3c4
     style G fill:#eeeeee
 ````
  
-Green is done. Grey is still ahead.
+Green is done. Yellow is working but still needs its tests. Grey is still ahead.
  
 ## Quick command reference
  
@@ -1211,6 +1455,7 @@ mvn clean install
 # run one service
 mvn spring-boot:run -pl catalog-service
 mvn spring-boot:run -pl user-service
+mvn spring-boot:run -pl inventory-service
  
 # run tests for one module
 mvn clean test -pl user-service
@@ -1219,10 +1464,12 @@ mvn clean test -pl user-service
 cd infra && docker compose up -d
 docker exec -it shopstream-postgres psql -U shopstream -d catalog_db
 docker exec -it shopstream-postgres-user psql -U shopstream -d user_db
+docker exec -it shopstream-postgres-inventory psql -U shopstream -d inventory_db
  
 # health checks
 curl http://localhost:8081/actuator/health
 curl http://localhost:8082/actuator/health
+curl http://localhost:8083/actuator/health
  
 # register and log in
 curl -i -X POST http://localhost:8082/api/auth/register -H "Content-Type: application/json" -d '{"email":"useremail@gmail.com","password":"password12"}'

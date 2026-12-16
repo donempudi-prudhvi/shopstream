@@ -17,8 +17,6 @@ import com.nimbusds.jose.jwk.source.ImmutableSecret;
 
 @Configuration 
 public class JwtConfig {
-   
-
     @Bean  
     public JwtEncoder jwtEncoder(@Value("${app.jwt.secret}") String secret ){
         SecretKeySpec secretKey = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
