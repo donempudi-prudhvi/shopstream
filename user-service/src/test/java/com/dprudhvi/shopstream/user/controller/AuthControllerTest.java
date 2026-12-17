@@ -18,6 +18,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.dprudhvi.shopstream.user.config.JwtConfig;
 import com.dprudhvi.shopstream.user.config.SecurityConfig;
 import com.dprudhvi.shopstream.user.dto.LoginRequest;
 import com.dprudhvi.shopstream.user.dto.RegisterRequest;
@@ -29,7 +30,7 @@ import com.dprudhvi.shopstream.user.service.AuthService;
 import com.dprudhvi.shopstream.user.service.UserService;
 
 @WebMvcTest(AuthController.class)
-@Import(SecurityConfig.class)
+@Import({SecurityConfig.class, JwtConfig.class})
 class AuthControllerTest {
 
     @Autowired
