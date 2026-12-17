@@ -147,7 +147,7 @@ Where I've got to so far:
 - Maven multi-module skeleton, written by hand
 - `catalog-service`: full CRUD on PostgreSQL, Flyway migrations, validation, error handling, three layers of tests
 - `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
-- `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues (tests still to write)
+- `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues, four layers of tests including a concurrency test
 - Git history cleaned up
  
 ## The big picture first
@@ -1351,11 +1351,63 @@ curl -i -X PUT localhost:8083/api/inventory/1 -H 'Content-Type: application/json
 curl -i -X PUT localhost:8083/api/inventory/1 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"quantity":10}'
 ````
 
-### Still to do here
+### Checking the business rules with curl
 
-- curl checks for the business rules: reserving twice leaves stock unchanged, too much stock gives 409, releasing twice restores once.
-- Mockito unit tests for the service, a `@WebMvcTest` slice with `@Import({SecurityConfig.class, AuthnConfig.class})`, and a Testcontainers integration test.
-- A concurrency test: two threads reserve the last unit, exactly one wins.
+With `TOKEN` set, I used product 100 and watched the table in psql between calls:
+
+````
+docker exec shopstream-postgres-inventory psql -U shopstream -d inventory_db -c "select product_id, available_quantity, version from stock_item where product_id = 100;" -c "select id, order_id, quantity, status from reservation where product_id = 100;"
+````
+
+- Stock set to 5, then the same reserve (order 1001, quantity 2) sent twice: both 201 with the **same id**, stock 3, one row.
+- Reserve 10 for order 1002: 409 "Insufficient Stock", stock still 3, no row.
+- The same release sent twice: both 204, stock back to **5** (not 7), status `RELEASED`.
+- Negative or missing quantity: 400 with the `errors` map.
+
+Re-running the script needs new order ids. Order 1001 is now `RELEASED`, so reserving it again just returns that reservation without touching stock. That's idempotency doing its job, not a bug.
+
+### Tests: four layers, 29 in total
+
+````
+mvn clean test -pl inventory-service
+````
+
+Each layer proves something the one before it can't.
+
+**1. `InventoryServiceTest` (Mockito, 10 tests).** Pure logic, no Spring, no database. `@Mock` both repositories, `@InjectMocks InventoryService`.
+
+- `saveAndFlush` on a mock returns `null`, and the service uses its result, so it's stubbed to hand back what it was given: `when(repo.saveAndFlush(any(Reservation.class))).thenAnswer(inv -> inv.getArgument(0))`.
+- Stub with `any(...)` when the **service** creates the argument (`new Reservation()` inside the method). Stubbing with an object built in the test never matches, because `StockItem` doesn't override `equals`, and strict stubs fail with `PotentialStubbingProblem`.
+- `MockitoExtension` also fails a test that stubs something it never calls (`UnnecessaryStubbingException`). Only stub the path the test actually takes.
+- The stock object returned by a stub is changed in place, so the test just checks its own variable. A reservation created inside the service is grabbed with an `ArgumentCaptor`.
+- Cases: create and update stock; reserve success, idempotent repeat (`verifyNoInteractions(stockItemRepository)`), insufficient stock, the exact-amount boundary (catches `<` turning into `<=`), unknown product; release success (quantity still 2, guarding the old bug), already released, unknown reservation.
+
+**2. `InventoryControllerTest` (`@WebMvcTest`, 9 tests).** HTTP status codes, JSON, validation and exception mapping, with the service mocked by `@MockitoBean`.
+
+- `@Import({SecurityConfig.class, AuthnConfig.class})`. The slice only loads the web layer, and `oauth2ResourceServer` needs the `JwtDecoder` bean from `AuthnConfig`.
+- `.with(jwt())` from `spring-security-test` puts an authenticated user on the request and skips the decoder. Leaving it off is how the 401 test works.
+- `release` returns `void`, so throwing from it is `doThrow(...).when(service).release(1L, 10L)`. `when(...)` can't wrap a void call.
+
+**3. `InventoryIntegrationTest` (Testcontainers, 8 tests).** The whole app against a real Postgres 16: Flyway, Hibernate, the constraints and the real JWT check.
+
+- No `jwt()` shortcut here. A helper signs real tokens the same way `TokenService` does, so the decoder checks signature, expiry and issuer for real. A token signed with another secret gets 401, and so does one with the wrong issuer.
+- The curl scenarios above, automated, plus `createdAt` coming back filled (proof that `@Generated` works).
+- Saving through the repositories directly, past the service's checks, shows the database is the real safety net: a second reservation for the same order and product throws `DataIntegrityViolationException` (the `UNIQUE`), and so does negative stock (the `CHECK`).
+- Reading the same stock row twice, saving one copy, then saving the stale one throws `OptimisticLockingFailureException`. That's `@Version` working.
+- All tests share one container, so each uses its own product and order ids.
+
+**4. `InventoryConcurrencyTest` (Testcontainers, 2 tests).** Ten threads, ten different orders, each asking for one unit at the same instant.
+
+- Two `CountDownLatch`es line them up: every thread counts down `ready` and waits on `go`, then the main thread opens `go`. Without that, the first thread often finishes before the last one starts and nothing actually races.
+- Each thread calls the `InventoryService` bean, so each runs in its own transaction, just like real concurrent requests.
+- Every outcome is counted: success, lost on the version check, found the stock already gone, or anything else (must be zero).
+- **Last unit:** stock 1. Exactly one thread wins, stock ends at 0, one reservation row.
+- **Stock 5:** the assertion is an invariant, `remaining stock + reserved units = 5`, not "exactly 5 succeed".
+
+That second test taught me the most. With optimistic locking, a request can fail **even though stock is left**: several threads read version 0, one wins, the rest throw. Safe, because nothing is oversold, but a customer gets a 409 they didn't deserve. The two standard fixes, for later:
+
+1. Retry on `OptimisticLockingFailureException` (Resilience4j or Spring Retry).
+2. A single conditional update: `UPDATE stock_item SET available_quantity = available_quantity - ? WHERE product_id = ? AND available_quantity >= ?`. One row updated means you got the units, zero means you didn't, and there's no read-then-write gap to conflict on.
 
 ---
 
@@ -1420,6 +1472,9 @@ Keeping this as a table because I'll make these again.
 | Negative quantity reached the database and came back as 409 | `@Valid` on a record with no constraint annotations does nothing | `@NotNull @Positive Integer` on the request records |
 | inventory-service had security on the classpath but no config | Spring's default lockdown would 401 every call | A stateless `SecurityFilterChain` with `oauth2ResourceServer(jwt)` |
 | user-service couldn't accept tokens outside `/api/auth/**` | `JwtDecoder` bean existed but nothing used it | Add `.oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))` |
+| `No qualifying bean of type JwtDecoder` in `AuthControllerTest` after that change | The `@WebMvcTest` slice imported `SecurityConfig` but not `JwtConfig`, and `oauth2ResourceServer` needs the decoder | `@Import({SecurityConfig.class, JwtConfig.class})` |
+| `PotentialStubbingProblem` in a Mockito test | Stubbed `saveAndFlush(stock(10L, 5))`, but the service passed its own `new StockItem()`, and entities without `equals` never match | `saveAndFlush(any(StockItem.class))` |
+| `import org.aspectj.weaver.loadtime.Options` in a test | VS Code auto-complete picked the wrong class while I typed `Optional` | Check the import list after accepting a suggestion |
  
 ---
  
@@ -1440,11 +1495,11 @@ flowchart LR
     style D fill:#c8e6c9
     style E fill:#c8e6c9
     style F fill:#c8e6c9
-    style H fill:#fff3c4
+    style H fill:#c8e6c9
     style G fill:#eeeeee
 ````
  
-Green is done. Yellow is working but still needs its tests. Grey is still ahead.
+Green is done. Grey is still ahead.
  
 ## Quick command reference
  
@@ -1459,6 +1514,7 @@ mvn spring-boot:run -pl inventory-service
  
 # run tests for one module
 mvn clean test -pl user-service
+mvn clean test -pl inventory-service
  
 # infrastructure
 cd infra && docker compose up -d
