@@ -32,7 +32,19 @@ services:
       - "5434:5432"
     volumes:
       - postgres_inventory_data:/var/lib/postgresql/data
+  postgres-payment:
+    image: postgres:16
+    container_name: shopstream-postgres-payment
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: payment_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - postgres_payment_data:/var/lib/postgresql/data
 volumes:
   postgres_data:
   postgres_user_data:
   postgres_inventory_data:
+  postgres_payment_data:
