@@ -11,6 +11,7 @@ import com.dprudhvi.shopstream.payment.entity.Payment;
 import com.dprudhvi.shopstream.payment.entity.PaymentStatus;
 import com.dprudhvi.shopstream.payment.exception.PaymentAmountMismatchException;
 import com.dprudhvi.shopstream.payment.exception.PaymentNotFoundException;
+import com.dprudhvi.shopstream.payment.exception.PaymentNotRefundableException;
 import com.dprudhvi.shopstream.payment.repository.PaymentRepository;
 
 
@@ -49,6 +50,18 @@ public class PaymentService {
     public PaymentResponse getByOrderId(Long orderId){
         Payment payment = this.repository.findByOrderId(orderId).orElseThrow(() -> new PaymentNotFoundException(orderId));
         return toResponse(payment);
+    }
+    @Transactional
+    public PaymentResponse refund(Long orderId){
+        Payment payment = this.repository.findByOrderId(orderId).orElseThrow(() -> new PaymentNotFoundException(orderId));
+        if(payment.getStatus() == PaymentStatus.REFUNDED){
+            return toResponse(payment);
+        }else if(payment.getStatus() == PaymentStatus.DECLINED){
+            throw new PaymentNotRefundableException(orderId);
+        }else{
+            payment.setStatus(PaymentStatus.REFUNDED);
+        }
+        return toResponse(this.repository.saveAndFlush(payment));
     }
 
     private PaymentResponse toResponse(Payment payment){

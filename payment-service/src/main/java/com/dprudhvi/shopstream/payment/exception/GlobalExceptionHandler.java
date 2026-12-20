@@ -16,14 +16,14 @@ public class GlobalExceptionHandler {
     
     @ExceptionHandler(PaymentAmountMismatchException.class)
     public ProblemDetail handlePaymentAmountMismatchException(PaymentAmountMismatchException ex){
-        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
         problemDetail.setTitle("Amount paid does not match with the order");
         return problemDetail;
     }
 
     @ExceptionHandler(PaymentNotFoundException.class)
     public ProblemDetail handlePaymentNotFoundException(PaymentNotFoundException ex){
-        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
         problemDetail.setTitle("Payment not found");
         return problemDetail;
     }
