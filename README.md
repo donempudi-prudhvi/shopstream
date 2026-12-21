@@ -134,7 +134,7 @@ The project is called **ShopStream**. The idea is a set of small services that t
 | `user-service` | registration, login, issues JWTs | 8082 |
 | `order-service` | creates orders, owns the saga (later) | - |
 | `inventory-service` | stock levels, idempotent reserve and release | 8083 |
-| `payment-service` | simulated payments (later) | - |
+| `payment-service` | simulated payments, idempotent charge and refund | 8084 |
 | `notification-service` | consumes events, "sends" emails (later) | - |
 | `api-gateway` | single entry point (later) | - |
  
@@ -148,6 +148,7 @@ Where I've got to so far:
 - `catalog-service`: full CRUD on PostgreSQL, Flyway migrations, validation, error handling, three layers of tests
 - `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
 - `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues, four layers of tests including a concurrency test
+- `payment-service`: simulated payments with idempotent charge and refund, `BigDecimal` money, three layers of tests
 - Git history cleaned up
  
 ## The big picture first
@@ -485,11 +486,24 @@ services:
       - "5434:5432"
     volumes:
       - postgres_inventory_data:/var/lib/postgresql/data
+
+  postgres-payment:
+    image: postgres:16
+    container_name: shopstream-postgres-payment
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: payment_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - postgres_payment_data:/var/lib/postgresql/data
  
 volumes:
   postgres_data:
   postgres_user_data:
   postgres_inventory_data:
+  postgres_payment_data:
 ````
  
 Things I had to get my head around:
@@ -497,7 +511,7 @@ Things I had to get my head around:
 - **`postgres:16`** is `name:tag`. The tag picks the version. An image is the read-only package, a container is a running instance of it. Like a class and an object.
 - **Two `volumes:` keys** aren't a mistake. The one inside the service is the **mount** ("this folder is backed by that volume"). The top-level one is the **declaration** (Compose requires named volumes to be declared).
 - **`/var/lib/postgresql/data`** is a path inside the container, where the image stores its files. With the named volume mounted there, the data lives in Docker's managed storage and survives the container being removed.
-- **The port mappings** are `"5432:5432"`, `"5433:5432"` and `"5434:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but each can listen on 5432 inside its own container.
+- **The port mappings** are `"5432:5432"`, `"5433:5432"`, `"5434:5432"` and `"5435:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but each can listen on 5432 inside its own container.
 - **The `POSTGRES_*` variables** are only read the first time, when the data directory is empty. Changing them later does nothing unless you delete the volume.
 - YAML lists need the leading `- `, and `ports` / `volumes` must sit at the same level as `environment`. I nested them under `environment` once and Compose read them as environment variables.
  
@@ -1411,7 +1425,152 @@ That second test taught me the most. With optimistic locking, a request can fail
 
 ---
 
-## Part 13 - Git, and the 53 MB jar I committed
+## Part 13 - payment-service: charging once, refunding once
+
+### What it does
+
+payment-service decides whether an order gets paid. The payments are simulated: there's no real card or bank, just a rule that anything above 10,000.00 is declined, so I can trigger a failure whenever I want one. Later the order saga will call it after stock is reserved, and undo the reservation if the payment is declined.
+
+- **An order is charged at most once.** A caller that times out will retry, and the retry must not take the money again.
+- **Refunding twice must not refund twice.** Same reason.
+
+### New module, own database
+
+Same recipe again: `payment-service` in the parent's `<modules>`, its own container (`shopstream-postgres-payment`, database `payment_db`, host port **5435**), and the app on port **8084**. The pom and both config classes (`AuthnConfig`, `SecurityConfig`) are the same as inventory's, so it's also a resource server that only checks tokens.
+
+### Migration
+
+`payment-service/src/main/resources/db/migration/V1__create_payment_table.sql`
+
+````sql
+CREATE TABLE payment(
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL UNIQUE,
+    amount NUMERIC(10,2) NOT NULL CHECK (amount > 0),
+    status VARCHAR(20) NOT NULL CHECK (status IN ('COMPLETED', 'DECLINED', 'REFUNDED')),
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+);
+````
+
+`UNIQUE` on `order_id` is the real guarantee behind "charged once". If two charges for the same order arrive at the same moment and both get past the check in Java, Postgres rejects the second insert.
+
+### Money is `BigDecimal`, and `BigDecimal` has traps
+
+`double` can't store most decimal fractions exactly, so money is `BigDecimal` in Java and `NUMERIC(10,2)` in Postgres. What I had to learn:
+
+- **Compare with `compareTo`.** `!=` compares references, `>` doesn't compile, and `equals` says `499.0` and `499.00` are different because the number of decimals differs. `compareTo` looks only at the value.
+- **Create it from a String.** `new BigDecimal(10000.01)` is really `10000.01000000000021827...`, because it was a `double` first. `new BigDecimal("10000.01")` is exact.
+- **Limit the decimals on the way in.** Postgres would quietly round `10.999` to `11.00`. Then a retry with `10.999` wouldn't match the stored amount, and would look like a different charge. `@Digits` rejects it with a 400 instead.
+
+### Service
+
+````java
+private static final BigDecimal LIMIT = new BigDecimal("10000.00");
+
+@Transactional
+public PaymentResponse charge(Long orderId, BigDecimal amount) {
+    Optional<Payment> existing = repository.findByOrderId(orderId);
+    if (existing.isPresent()) {
+        if (existing.get().getAmount().compareTo(amount) != 0) {
+            throw new PaymentAmountMismatchException(orderId);
+        }
+        return toResponse(existing.get());                    // retry: answer again, charge nothing
+    }
+    Payment payment = new Payment();
+    payment.setOrderId(orderId);
+    payment.setAmount(amount);
+    payment.setStatus(amount.compareTo(LIMIT) > 0 ? PaymentStatus.DECLINED : PaymentStatus.COMPLETED);
+    return toResponse(repository.saveAndFlush(payment));
+}
+````
+
+- **Same order, same amount** is a retry, so it returns the original payment.
+- **Same order, different amount** is a bug in the caller, not a retry. Returning the old payment would hide it, so it's a 409.
+- **`refund`** depends on the current status: `COMPLETED` becomes `REFUNDED`, `REFUNDED` is returned as it is, and `DECLINED` is a 409, because no money was ever taken.
+
+### Endpoints
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `POST` | `/api/payments` | `{"orderId": 2001, "amount": 499.00}` | 201 with the payment |
+| `GET` | `/api/payments/{orderId}` | none | 200 with the payment |
+| `POST` | `/api/payments/{orderId}/refund` | none | 200 with the payment |
+
+- **A declined payment is still a 201.** The request worked and a payment record was created; its answer just happens to be "no". The caller reads `status`.
+- **Refund is a POST, never a GET.** Browsers, caches and proxies are free to repeat a GET, so a GET must never change anything.
+
+````java
+public record PaymentRequest(@NotNull Long orderId,
+        @NotNull @Positive @Digits(integer = 8, fraction = 2) BigDecimal amount) {}
+````
+
+### Errors
+
+| Exception | Status | When |
+|---|---|---|
+| `MethodArgumentNotValidException` | 400 with an `errors` map | missing or non-positive amount, more than two decimals |
+| `PaymentNotFoundException` | 404 | no payment for that order |
+| `PaymentAmountMismatchException` | 409 | the order was already charged a different amount |
+| `PaymentNotRefundableException` | 409 | refunding a declined payment |
+| `OptimisticLockingFailureException` | 409 | someone else changed the payment first |
+| `DataIntegrityViolationException` | 409 | a database constraint said no |
+
+The 404 matters more than it looks. If order-service times out while charging, it can ask `GET /api/payments/{orderId}`, and a 404 means "no payment exists, safe to charge". I had the 404 and 409 swapped at first, which would have told it exactly the wrong thing.
+
+### Checking it with curl
+
+With `TOKEN` set as in Part 12:
+
+````
+# charge: 201 COMPLETED. Send it again with 499.0: same id. With 500.00: 409
+curl -i -X POST localhost:8084/api/payments -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"orderId":2001,"amount":499.00}'
+
+# just over the limit: 201 DECLINED
+curl -i -X POST localhost:8084/api/payments -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"orderId":2003,"amount":10000.01}'
+
+# read it back: 200
+curl -i localhost:8084/api/payments/2001 -H "Authorization: Bearer $TOKEN"
+
+# refund: 200 REFUNDED, and the same again if repeated. On 2003: 409
+curl -i -X POST localhost:8084/api/payments/2001/refund -H "Authorization: Bearer $TOKEN"
+````
+
+After two refunds, the row for order 2001 was at `version` 1, not 2. Hibernate raises the version on every update, so that's proof the second refund wrote nothing.
+
+### Tests: three layers, 30 in total
+
+````
+mvn clean test -pl payment-service
+````
+
+**1. `PaymentServiceTest` (Mockito, 11 tests).** Every branch of the service.
+
+- Both sides of the limit: `10000.00` completes and `10000.01` is declined, which catches `>` turning into `>=`.
+- The retry sends `499.0` against a stored `499.00`, which catches `compareTo` turning into `equals`.
+- `verify(repository, never()).saveAndFlush(...)` wherever nothing should be saved: a retry, a mismatch, a repeated or declined refund.
+
+**2. `PaymentControllerTest` (`@WebMvcTest`, 12 tests).** Paths, status codes, JSON, validation and the 401, with the service mocked.
+
+At first this layer felt pointless: I tell the mock to throw, then check for an error. But the exception is the input. What's being tested is everything around it: security, URL mapping, validation and the exception handler. To check, I put my old bugs back one at a time:
+
+| Bug put back | Controller tests | Service tests |
+|---|---|---|
+| 404 and 409 swapped in the handler | 4 fail | all pass |
+| `@RequestParam` instead of `@PathVariable` | 5 fail | all pass |
+| `@Valid` removed | 3 fail | all pass |
+
+**3. `PaymentIntegrationTest` (Testcontainers, 7 tests).** The whole app, a real Postgres and real signed tokens.
+
+- Charge, retry, get and refund twice, then the row itself is checked, including `version` 1.
+- Saving straight through the repository proves the constraints: a second payment for the same order and a negative amount are both rejected. The tests check the constraint's **name** in the message (`payment_order_id_key`, `payment_amount_check`), because `DataIntegrityViolationException` covers every constraint and could be thrown for the wrong one.
+- Tokens with the wrong secret or the wrong issuer get a 401, and no payment is saved.
+
+There's no concurrency test this time. In inventory, many orders compete for one stock row. Here each row belongs to a single order, and the `UNIQUE` constraint settles the only race there is.
+
+---
+
+## Part 14 - Git, and the 53 MB jar I committed
  
 I committed a build jar because `.gitignore` didn't exist at the repo root when I first committed. GitHub warned about a 53 MB file. The fix has two parts.
  
@@ -1438,7 +1597,7 @@ Don't use the orphan-branch trick (`git checkout --orphan`), it throws all the c
  
 ---
  
-## Part 14 - The mistakes I made, and what fixed them
+## Part 15 - The mistakes I made, and what fixed them
  
 Keeping this as a table because I'll make these again.
  
@@ -1464,7 +1623,7 @@ Keeping this as a table because I'll make these again.
 | NPE on `request.email()` | `@Valid` missing, or a broken curl body | Add `@Valid`, use a single-line curl |
 | `No qualifying bean of type HttpSecurity` in a web slice test | Boot 4 slice didn't load security auto-config | Add `spring-boot-starter-security-test` |
 | `Unable to convert claim 'iss' to URL` | `jwt.getIssuer()` returns a URL, mine is a plain string | `jwt.getClaimAsString("iss")` |
-| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 13 |
+| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 14 |
 | Releasing a reservation gave back the wrong amount | `release` overwrote the reservation's quantity instead of adding it to stock | `stock.setQuantity(stock.getQuantity() + reservation.getQuantity())` |
 | Reservation id was never filled in | No generation strategy on the `@Id` | `@GeneratedValue(strategy = GenerationType.IDENTITY)` with a `Long` id, to match `BIGSERIAL` |
 | PUT with a JSON body didn't bind | Bare `int quantity` parameter, no `@RequestBody` | A `StockRequest` record with `@Valid @RequestBody` |
@@ -1475,6 +1634,12 @@ Keeping this as a table because I'll make these again.
 | `No qualifying bean of type JwtDecoder` in `AuthControllerTest` after that change | The `@WebMvcTest` slice imported `SecurityConfig` but not `JwtConfig`, and `oauth2ResourceServer` needs the decoder | `@Import({SecurityConfig.class, JwtConfig.class})` |
 | `PotentialStubbingProblem` in a Mockito test | Stubbed `saveAndFlush(stock(10L, 5))`, but the service passed its own `new StockItem()`, and entities without `equals` never match | `saveAndFlush(any(StockItem.class))` |
 | `import org.aspectj.weaver.loadtime.Options` in a test | VS Code auto-complete picked the wrong class while I typed `Optional` | Check the import list after accepting a suggestion |
+| `Failed to configure a DataSource: 'url' attribute is not specified` | The `resources` folder was inside the Java package, so Maven never picked up `application.yml` | Move it to `src/main/resources` |
+| The first charge for an order would always fail | `findByOrderId(...).orElseThrow(...)`, but a new order is supposed to have no payment yet | Keep the `Optional` and check `isPresent()` |
+| A retry with the same amount would look like a mismatch | `!=` on two `BigDecimal`s compares references | `compareTo(...) != 0` |
+| 404 for a wrong amount and 409 for a missing payment | The two statuses were swapped in `GlobalExceptionHandler` | Swap them back; the controller tests now check status and title |
+| GET and refund returned 400 | `@RequestParam` on an id that's in the path | `@PathVariable` |
+| 401 "Bearer token is malformed" | `$TOKEN` was empty; a shell variable only exists in the tab where it was set | Log in again in the same tab |
  
 ---
  
@@ -1488,7 +1653,8 @@ flowchart LR
     D --> E["Unit + slice + integration tests"]
     E --> F["user-service: register + login + JWT"]
     F --> H["inventory-service: reserve + release,<br/>JWT-protected"]
-    H --> G["Gateway, order, payment,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
+    H --> I["payment-service: charge + refund"]
+    I --> G["Gateway, order,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
     style A fill:#c8e6c9
     style B fill:#c8e6c9
     style C fill:#c8e6c9
@@ -1496,6 +1662,7 @@ flowchart LR
     style E fill:#c8e6c9
     style F fill:#c8e6c9
     style H fill:#c8e6c9
+    style I fill:#c8e6c9
     style G fill:#eeeeee
 ````
  
@@ -1511,21 +1678,25 @@ mvn clean install
 mvn spring-boot:run -pl catalog-service
 mvn spring-boot:run -pl user-service
 mvn spring-boot:run -pl inventory-service
+mvn spring-boot:run -pl payment-service
  
 # run tests for one module
 mvn clean test -pl user-service
 mvn clean test -pl inventory-service
+mvn clean test -pl payment-service
  
 # infrastructure
 cd infra && docker compose up -d
 docker exec -it shopstream-postgres psql -U shopstream -d catalog_db
 docker exec -it shopstream-postgres-user psql -U shopstream -d user_db
 docker exec -it shopstream-postgres-inventory psql -U shopstream -d inventory_db
+docker exec -it shopstream-postgres-payment psql -U shopstream -d payment_db
  
 # health checks
 curl http://localhost:8081/actuator/health
 curl http://localhost:8082/actuator/health
 curl http://localhost:8083/actuator/health
+curl http://localhost:8084/actuator/health
  
 # register and log in
 curl -i -X POST http://localhost:8082/api/auth/register -H "Content-Type: application/json" -d '{"email":"useremail@gmail.com","password":"password12"}'
