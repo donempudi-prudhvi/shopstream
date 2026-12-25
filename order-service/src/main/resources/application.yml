@@ -21,3 +21,7 @@ management:
 app:
   jwt:
     secret: ${JWT_SECRET:local-dev-secret-change-me-at-least-32-bytes-long}
+  clients:
+    catalog-url: http://localhost:8081
+    inventory-url: http://localhost:8083
+    payment-url: http://localhost:8084
