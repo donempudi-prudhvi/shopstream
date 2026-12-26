@@ -1,12 +1,21 @@
 package com.dprudhvi.shopstream.order.service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import com.dprudhvi.shopstream.order.client.CatalogClient;
+import com.dprudhvi.shopstream.order.client.InventoryClient;
+import com.dprudhvi.shopstream.order.client.PaymentClient;
+import com.dprudhvi.shopstream.order.client.dto.PaymentRequest;
+import com.dprudhvi.shopstream.order.client.dto.PaymentResponse;
 import com.dprudhvi.shopstream.order.client.dto.ProductResponse;
+import com.dprudhvi.shopstream.order.client.dto.ReservationRequest;
+import com.dprudhvi.shopstream.order.client.entity.PaymentStatus;
 import com.dprudhvi.shopstream.order.dto.OrderItemRequest;
 import com.dprudhvi.shopstream.order.dto.OrderItemResponse;
 import com.dprudhvi.shopstream.order.dto.OrderRequest;
@@ -14,16 +23,25 @@ import com.dprudhvi.shopstream.order.dto.OrderResponse;
 import com.dprudhvi.shopstream.order.entity.Order;
 import com.dprudhvi.shopstream.order.entity.OrderItem;
 import com.dprudhvi.shopstream.order.entity.OrderStatus;
+import com.dprudhvi.shopstream.order.exception.PaymentRejectedException;
+import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
+import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
 import com.dprudhvi.shopstream.order.repository.OrderRepository;
 
 @Service
 public class OrderService{
     private final CatalogClient catalogClient;
     private final OrderRepository orderRepository;
-    
-    public  OrderService(CatalogClient catalogClient, OrderRepository repository){
+    private final InventoryClient inventoryClient;
+    private final PaymentClient paymentClient;
+
+    private static final Logger log = LoggerFactory.getLogger(OrderService.class);
+
+    public  OrderService(CatalogClient catalogClient, OrderRepository repository, InventoryClient inventoryClient, PaymentClient paymentClient){
         this.catalogClient = catalogClient;
         this.orderRepository = repository;
+        this.inventoryClient = inventoryClient;
+        this.paymentClient = paymentClient;
     }
 
     public  OrderResponse placeOrder(OrderRequest request, String email, String token){
@@ -44,9 +62,54 @@ public class OrderService{
         order.setStatus(OrderStatus.PENDING);
         order.setTotalAmount(total);
         order = orderRepository.save(order);
-        return  toResponse(order);
+
+        List<OrderItem> attempted = new ArrayList<>();
+            try{
+                for(OrderItem item : order.getItems()){
+                    attempted.add(item);
+                    inventoryClient.reserveStock(toReservationRequest(order, item), token);
+                }
+            }catch(StockUnavailableException | RemoteServiceException ex){
+                releaseAll(order.getId(), attempted, token);
+                order.setStatus(OrderStatus.CANCELLED);
+                order = orderRepository.save(order);
+                log.warn("Cancelling order {}: could not reserve stock", order.getId(), ex);
+            }
+        
+            try{
+                PaymentRequest paymentRequest = new PaymentRequest(order.getId(), order.getTotalAmount());
+                PaymentResponse payment = paymentClient.chargePayment(paymentRequest, token);
+
+                if(payment.status() == PaymentStatus.COMPLETED){
+                    order.setStatus(OrderStatus.CONFIRMED);
+                }else{
+                    releaseAll(order.getId(), attempted, token);
+                    order.setStatus(OrderStatus.CANCELLED);
+                }
+            }catch(PaymentRejectedException | RemoteServiceException ex){
+                log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
+            }
+            order = orderRepository.save(order);
+            return toResponse(order);
 
     }
+    /* Helper methods */
+
+    private void releaseAll(Long orderId, List<OrderItem> items, String token){
+    for(OrderItem item : items){
+        try{
+            inventoryClient.releaseStock(orderId, item.getProductId(), token);
+        }catch(RemoteServiceException ex){
+            log.error("Could not release stock for order {} product {}", orderId, item.getProductId(), ex);
+        }
+    }
+    }
+
+    private ReservationRequest toReservationRequest(Order order, OrderItem item){
+        return new ReservationRequest(order.getId(), item.getProductId(), item.getQuantity());
+    }
+
+
     private OrderResponse toResponse(Order order){
         List<OrderItemResponse> orderItemResponses = order.getItems().stream()
                                                     .map(item -> new OrderItemResponse(item.getProductId(), item.getQuantity(), item.getUnitPrice()))
