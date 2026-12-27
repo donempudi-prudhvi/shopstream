@@ -2,6 +2,8 @@ package com.dprudhvi.shopstream.inventory.service;
 
 import java.util.Optional;
 
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +37,7 @@ public class InventoryService {
         return toStockResponse(this.stockItemRepository.saveAndFlush(item));
     }
     @Transactional
+    @Retryable(includes = OptimisticLockingFailureException.class, maxRetries = 10, delay = 20, jitter = 20)
     public ReservationResponse reserve(Long orderId, Long productId, int quantity){
         Optional<Reservation> existing = this.reservationRepository.findByOrderIdAndProductId(orderId, productId);
         if(existing.isPresent()){
@@ -57,6 +60,7 @@ public class InventoryService {
     }
 
     @Transactional
+    @Retryable(includes = OptimisticLockingFailureException.class, maxRetries = 10, delay = 20, jitter = 20)
     public void release(Long orderId, Long productId){
         Reservation reservation = this.reservationRepository.findByOrderIdAndProductId(orderId, productId).orElseThrow(()-> new ReservationNotFoundException(orderId, productId));
         

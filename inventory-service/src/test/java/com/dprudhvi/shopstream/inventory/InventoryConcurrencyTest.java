@@ -83,6 +83,34 @@ class InventoryConcurrencyTest {
         assertEquals(0, outcome.unexpected.get(), "no other kind of failure");
     }
 
+    // The next two need @Retryable on reserve. A thread only loses the race when another one has just
+    // saved, so with ten threads nobody can lose more than nine times, and maxRetries = 10 is enough.
+
+    @Test
+    void enoughStockForEveryone_everyThreadSucceeds() throws Exception {
+        Long productId = 203L;
+        inventoryService.setStock(productId, 10);
+
+        Outcome outcome = race(productId, 4000L);
+
+        assertEquals(THREADS, outcome.successes.get(), "nobody may be turned away while stock is left");
+        assertEquals(0, stockItemRepository.findById(productId).orElseThrow().getQuantity());
+        assertEquals(THREADS, reservationCount(productId, 4000L));
+    }
+
+    @Test
+    void notEnoughForEveryone_allStockIsSold_andTheRestAreOutOfStock() throws Exception {
+        Long productId = 204L;
+        inventoryService.setStock(productId, 5);
+
+        Outcome outcome = race(productId, 5000L);
+
+        assertEquals(5, outcome.successes.get(), "every unit must be sold");
+        assertEquals(5, outcome.outOfStock.get(), "a clear no, given only when the stock is really gone");
+        assertEquals(0, outcome.lostOnVersion.get(), "losing a race must never reach the caller");
+        assertEquals(0, stockItemRepository.findById(productId).orElseThrow().getQuantity());
+    }
+
     // ---------- helpers ----------
 
     /** Ten threads, each a different order asking for 1 unit, released at the same instant. */
