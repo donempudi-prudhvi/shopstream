@@ -7,6 +7,7 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import com.dprudhvi.shopstream.order.client.CatalogClient;
 import com.dprudhvi.shopstream.order.client.InventoryClient;
@@ -23,10 +24,12 @@ import com.dprudhvi.shopstream.order.dto.OrderResponse;
 import com.dprudhvi.shopstream.order.entity.Order;
 import com.dprudhvi.shopstream.order.entity.OrderItem;
 import com.dprudhvi.shopstream.order.entity.OrderStatus;
+import com.dprudhvi.shopstream.order.exception.OrderNotFoundException;
 import com.dprudhvi.shopstream.order.exception.PaymentRejectedException;
 import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
 import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
 import com.dprudhvi.shopstream.order.repository.OrderRepository;
+
 
 @Service
 public class OrderService{
@@ -94,6 +97,14 @@ public class OrderService{
             return toResponse(order);
 
     }
+
+    @Transactional(readOnly = true)
+    public OrderResponse getById(Long id, String email){
+        Order order = orderRepository.findByIdAndCustomerEmail(id, email)
+        .orElseThrow(() -> new OrderNotFoundException(id));
+        return toResponse(order);
+    }
+    
     /* Helper methods */
 
     private void releaseAll(Long orderId, List<OrderItem> items, String token){
