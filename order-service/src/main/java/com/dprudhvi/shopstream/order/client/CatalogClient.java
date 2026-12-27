@@ -1,5 +1,6 @@
 package com.dprudhvi.shopstream.order.client;
 
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -16,7 +17,7 @@ public class CatalogClient {
     public CatalogClient(RestClient catalogRestClient){
         this.restClient = catalogRestClient;
     }
-
+    @Retryable(includes = RemoteServiceException.class, maxRetries = 2, delay = 200, jitter = 100)
     public ProductResponse getProduct(Long productId){
         try{
             return  this.restClient.get()

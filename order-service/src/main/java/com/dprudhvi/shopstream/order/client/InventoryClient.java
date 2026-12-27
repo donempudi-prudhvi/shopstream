@@ -1,5 +1,6 @@
 package com.dprudhvi.shopstream.order.client;
 
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -18,6 +19,7 @@ public class InventoryClient {
         this.inventoryRestClient = inventoryRestClient;
     }
 
+    @Retryable(includes = RemoteServiceException.class, maxRetries = 2, delay = 200, jitter = 100)
     public ReservationResponse reserveStock(ReservationRequest request, String token){
         try{
             return inventoryRestClient.post()
@@ -34,7 +36,8 @@ public class InventoryClient {
             throw new RemoteServiceException("inventory-service", ex);
         }
     }
-
+    
+    @Retryable(includes = RemoteServiceException.class, maxRetries = 2, delay = 200, jitter = 100)
     public void releaseStock(Long orderId, Long productId, String token){
         try{
             this.inventoryRestClient.delete().uri("/api/inventory/reservations/{orderId}/{productId}", orderId,productId)
