@@ -132,7 +132,7 @@ The project is called **ShopStream**. The idea is a set of small services that t
 |---|---|---|
 | `catalog-service` | products, CRUD over REST | 8081 |
 | `user-service` | registration, login, issues JWTs | 8082 |
-| `order-service` | creates orders, owns the saga (later) | - |
+| `order-service` | places orders, owns the saga | 8085 |
 | `inventory-service` | stock levels, idempotent reserve and release | 8083 |
 | `payment-service` | simulated payments, idempotent charge and refund | 8084 |
 | `notification-service` | consumes events, "sends" emails (later) | - |
@@ -149,6 +149,7 @@ Where I've got to so far:
 - `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
 - `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues, four layers of tests including a concurrency test
 - `payment-service`: simulated payments with idempotent charge and refund, `BigDecimal` money, three layers of tests
+- `order-service`: the saga that ties the others together, with HTTP clients, timeouts and compensation when a step fails, four layers of tests
 - Git history cleaned up
  
 ## The big picture first
@@ -498,12 +499,25 @@ services:
       - "5435:5432"
     volumes:
       - postgres_payment_data:/var/lib/postgresql/data
+
+  postgres-order:
+    image: postgres:16
+    container_name: shopstream-postgres-order
+    environment:
+      POSTGRES_USER: shopstream
+      POSTGRES_PASSWORD: shopstream
+      POSTGRES_DB: order_db
+    ports:
+      - "5436:5432"
+    volumes:
+      - postgres_order_data:/var/lib/postgresql/data
  
 volumes:
   postgres_data:
   postgres_user_data:
   postgres_inventory_data:
   postgres_payment_data:
+  postgres_order_data:
 ````
  
 Things I had to get my head around:
@@ -511,7 +525,7 @@ Things I had to get my head around:
 - **`postgres:16`** is `name:tag`. The tag picks the version. An image is the read-only package, a container is a running instance of it. Like a class and an object.
 - **Two `volumes:` keys** aren't a mistake. The one inside the service is the **mount** ("this folder is backed by that volume"). The top-level one is the **declaration** (Compose requires named volumes to be declared).
 - **`/var/lib/postgresql/data`** is a path inside the container, where the image stores its files. With the named volume mounted there, the data lives in Docker's managed storage and survives the container being removed.
-- **The port mappings** are `"5432:5432"`, `"5433:5432"`, `"5434:5432"` and `"5435:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but each can listen on 5432 inside its own container.
+- **The port mappings** are `"5432:5432"`, `"5433:5432"`, `"5434:5432"`, `"5435:5432"` and `"5436:5432"`. The left side is the Mac, the right side is the container. Two containers can't both claim 5432 on the Mac, but each can listen on 5432 inside its own container.
 - **The `POSTGRES_*` variables** are only read the first time, when the data directory is empty. Changing them later does nothing unless you delete the volume.
 - YAML lists need the leading `- `, and `ports` / `volumes` must sit at the same level as `environment`. I nested them under `environment` once and Compose read them as environment variables.
  
@@ -1159,7 +1173,7 @@ I pasted a real token into jwt.io. The header decoded to `{"alg":"HS256"}`, the 
 
 ### What it does
 
-inventory-service knows how many units of each product are available, and lets an order hold some of them. Later the order saga will call it: reserve stock when an order is placed, release it if payment fails. Two rules shape everything:
+inventory-service knows how many units of each product are available, and lets an order hold some of them. The order saga (Part 14) calls it: reserve stock when an order is placed, release it if payment fails. Two rules shape everything:
 
 - **Stock must never go negative**, even when two orders grab the last unit at the same moment.
 - **Reserve and release must be idempotent.** In a distributed system a caller retries when it doesn't get an answer, so the same request can arrive twice. Reserving twice must not take stock twice, and releasing twice must not give it back twice.
@@ -1429,7 +1443,7 @@ That second test taught me the most. With optimistic locking, a request can fail
 
 ### What it does
 
-payment-service decides whether an order gets paid. The payments are simulated: there's no real card or bank, just a rule that anything above 10,000.00 is declined, so I can trigger a failure whenever I want one. Later the order saga will call it after stock is reserved, and undo the reservation if the payment is declined.
+payment-service decides whether an order gets paid. The payments are simulated: there's no real card or bank, just a rule that anything above 10,000.00 is declined, so I can trigger a failure whenever I want one. The order saga (Part 14) calls it after stock is reserved, and undoes the reservation if the payment is declined.
 
 - **An order is charged at most once.** A caller that times out will retry, and the retry must not take the money again.
 - **Refunding twice must not refund twice.** Same reason.
@@ -1516,7 +1530,7 @@ public record PaymentRequest(@NotNull Long orderId,
 | `OptimisticLockingFailureException` | 409 | someone else changed the payment first |
 | `DataIntegrityViolationException` | 409 | a database constraint said no |
 
-The 404 matters more than it looks. If order-service times out while charging, it can ask `GET /api/payments/{orderId}`, and a 404 means "no payment exists, safe to charge". I had the 404 and 409 swapped at first, which would have told it exactly the wrong thing.
+The 404 matters more than it looks. If order-service times out while charging, it could ask `GET /api/payments/{orderId}`, and a 404 means "no payment exists, safe to charge". I had the 404 and 409 swapped at first, which would have told it exactly the wrong thing.
 
 ### Checking it with curl
 
@@ -1570,7 +1584,202 @@ There's no concurrency test this time. In inventory, many orders compete for one
 
 ---
 
-## Part 14 - Git, and the 53 MB jar I committed
+## Part 14 - order-service: the saga
+
+### What it does
+
+order-service takes an order and gets the other three services to agree on it: catalog for the price, inventory for the stock, payment for the money. Each of them has its own database, so no single `@Transactional` can cover all of it.
+
+A **saga** is the way around that. The work is split into small steps, each saved on its own, and each step has an undo:
+
+| Step | Undo |
+|---|---|
+| Save the order as `PENDING` | Mark it `CANCELLED` |
+| Reserve stock for every item | Release it |
+| Charge the total | Refund it (not needed yet, because charging is the last step) |
+
+The undo steps are called **compensating actions**. order-service is in charge and calls the others in order, which is the **orchestration** style. In the other style, **choreography**, nobody is in charge and each service reacts to events.
+
+Every call, class by class, is drawn in [docs/REQUEST-FLOWS.md](docs/REQUEST-FLOWS.md).
+
+### New module, own database
+
+Same recipe: `order-service` in the parent's `<modules>`, its own container (`shopstream-postgres-order`, database `order_db`, host port **5436**), and the app on port **8085**. It only checks tokens, like inventory and payment. Its `application.yml` also holds the addresses of the services it calls:
+
+````yaml
+app:
+  clients:
+    catalog-url: http://localhost:8081
+    inventory-url: http://localhost:8083
+    payment-url: http://localhost:8084
+````
+
+### Migration
+
+`order-service/src/main/resources/db/migration/V1__create_order_tables.sql`
+
+````sql
+CREATE TABLE orders(
+    id BIGSERIAL PRIMARY KEY,
+    customer_email VARCHAR(255) NOT NULL,
+    status VARCHAR(20) NOT NULL CHECK (status IN ('PENDING', 'CONFIRMED', 'CANCELLED')),
+    total_amount NUMERIC(10,2) NOT NULL CHECK (total_amount > 0),
+    version BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL 
+);
+
+CREATE TABLE order_item(
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES orders(id),
+    product_id BIGINT NOT NULL,
+    quantity INT NOT NULL CHECK (quantity > 0),
+    unit_price NUMERIC(10,2) NOT NULL,
+    UNIQUE (order_id, product_id)
+);
+````
+
+- The table is `orders`, because `ORDER` is a reserved word in SQL.
+- `order_item.order_id` is a real foreign key, since both tables live in the same database. `product_id` isn't, because products live in catalog's database.
+- `unit_price` is copied from catalog when the order is placed. If the price changes tomorrow, old orders must not.
+
+### Entities: one order, many items
+
+- `OrderItem` holds the foreign key, so it's the **owning side** of the relationship. `Order.items` is `mappedBy = "order"`.
+- `addItem` sets both sides. Adding to the list alone leaves `order_id` null and the insert fails.
+- `cascade = CascadeType.ALL` means one `save(order)` stores the items too.
+- Items are loaded lazily, so reading them needs an open transaction. That's why `getById` is `@Transactional(readOnly = true)`.
+
+### Calling other services: `RestClient`
+
+`config/RestClientConfig` builds one `RestClient` per service. Spring picks the right one by the constructor parameter's name (`catalogRestClient`, `inventoryRestClient`, `paymentRestClient`). Two timeouts matter:
+
+- **Connect, 2 seconds:** how long to wait to reach the service.
+- **Read, 5 seconds:** how long to wait for its answer.
+
+Each client turns HTTP into something the saga can decide on. There are only three kinds of answer:
+
+| Answer | Example | What the client does |
+|---|---|---|
+| Yes | 200, 201 | returns the response record |
+| No | 404, 409 | throws a specific exception, like `StockUnavailableException` |
+| Don't know | timeout, 500, service down | throws `RemoteServiceException` |
+
+A declined payment is a 201, so it's an answer and not an exception. Releasing something that was never reserved gives a 404, and the client ignores it, which makes release safe to call at any time.
+
+### The saga
+
+`OrderService.placeOrder`, shortened:
+
+````java
+order = orderRepository.save(order);                       // PENDING, before anything else happens
+
+List<OrderItem> attempted = new ArrayList<>();
+try {
+    for (OrderItem item : order.getItems()) {
+        attempted.add(item);                               // first add, then reserve
+        inventoryClient.reserveStock(toReservationRequest(order, item), token);
+    }
+} catch (StockUnavailableException | RemoteServiceException ex) {
+    releaseAll(order.getId(), attempted, token);
+    order.setStatus(OrderStatus.CANCELLED);
+    order = orderRepository.save(order);
+    return toResponse(order);                              // without this, a cancelled order gets charged
+}
+
+try {
+    PaymentResponse payment = paymentClient.chargePayment(paymentRequest, token);
+    if (payment.status() == PaymentStatus.COMPLETED) {
+        order.setStatus(OrderStatus.CONFIRMED);
+    } else {
+        releaseAll(order.getId(), attempted, token);
+        order.setStatus(OrderStatus.CANCELLED);
+    }
+} catch (PaymentRejectedException | RemoteServiceException ex) {
+    log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
+}
+order = orderRepository.save(order);
+return toResponse(order);
+````
+
+- **No `@Transactional` on this method.** It would hold a database connection during slow HTTP calls, and a rollback would erase the order but not the charge. Each `save` is its own small transaction.
+- **Add to the list before reserving.** If the call times out, the stock may have been reserved anyway, so that item has to be released too.
+- **`releaseAll` has its `try/catch` inside the loop.** One failed release must not stop the others.
+- **The two "don't know" cases end differently.** If reserving times out, cancelling is safe, because releasing does no harm. If charging times out, the customer may have paid, so the order stays `PENDING` and keeps its stock.
+
+### Endpoints
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `POST` | `/api/orders` | `{"items": [{"productId": 1, "quantity": 2}]}` | 201 with the order |
+| `GET` | `/api/orders/{id}` | none | 200 with the order |
+
+- **The body has no price and no email.** The price comes from catalog and the email from the token. Otherwise anyone could set their own price or order as someone else.
+- **A `CANCELLED` order is still a 201.** The order was created; its status says how it went.
+- **Someone else's order is a 404.** The query looks for the id *and* the email. Ids are just 1, 2, 3, so without the email check any logged-in user could read every order. That bug has a name: IDOR (insecure direct object reference). A 403 would confirm that the order exists.
+
+### Errors
+
+| Exception | Status | When |
+|---|---|---|
+| `MethodArgumentNotValidException` | 400 with an `errors` map | no items, missing product id, non-positive quantity |
+| `ProductNotFoundException` | 404 | catalog doesn't know the product; nothing is saved |
+| `OrderNotFoundException` | 404 | no such order, or it belongs to someone else |
+| `DataIntegrityViolationException` | 409 | the same product listed twice |
+| `RemoteServiceException` | 503 | catalog can't be reached |
+
+The 503 and 409 handlers also log the exception. The caller gets a short, safe message and the log gets the full cause.
+
+### Trying it for real
+
+Start all five services at once, with the containers already running:
+
+````
+mvn -T 5 spring-boot:run -pl catalog-service,user-service,inventory-service,payment-service,order-service
+````
+
+`-T 5` runs five modules in parallel. Without it, Maven starts the first one and never gets to the second. Then, with `TOKEN` set and two products in stock:
+
+````
+curl -s localhost:8085/api/orders -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"items":[{"productId":1,"quantity":1},{"productId":2,"quantity":2}]}'
+````
+
+With 10 keyboards (2,500.00) and 10 mice (800.00) in stock, I placed three orders and looked in all three databases:
+
+| Order | Reservations | Payment | Status |
+|---|---|---|---|
+| 1 keyboard, 2 mice | both `RESERVED` | 4,100.00 `COMPLETED` | `CONFIRMED` |
+| 1 keyboard, 50 mice | keyboard `RELEASED` | no row at all | `CANCELLED` |
+| 5 keyboards | `RELEASED` | 12,500.00 `DECLINED` | `CANCELLED` |
+
+9 keyboards and 8 mice were left, so only the confirmed order used any stock.
+
+### Tests: four layers, 51 in total
+
+````
+mvn clean test -pl order-service
+````
+
+**1. `OrderServiceTest` (Mockito, 11 tests).** The saga's decisions, with the repository and all three clients mocked.
+
+- `verifyNoInteractions(paymentClient)` proves a cancelled order is never charged.
+- `thenAnswer` plays the database's part: it sets the id and returns the same order.
+- `releaseStock` is `void`, so making it fail is `doThrow(...).when(...)`, not `when(...).thenThrow(...)`.
+
+**2. `OrderControllerTest` (`@WebMvcTest`, 14 tests).** Status codes, validation, and that the email comes from the token even if the body contains another one.
+
+**3. Client tests (`MockRestServiceServer`, 18 tests).** MockMvc in reverse: the client is real and the service it calls is fake. They check what is sent (URL, method, token, body) and what each answer turns into.
+
+**4. `OrderIntegrationTest` (Testcontainers, 8 tests).** The whole app with a real Postgres and real signed tokens; only the three clients are fake. One test looks around at the moment inventory is called and checks that the order is already saved and that no transaction is open. It fails if `placeOrder` ever gets `@Transactional`.
+
+### What it can't do yet
+
+- Nothing goes back to a `PENDING` order to find out whether it was paid.
+- Inventory answers 409 both for "not enough stock" and for a lost version race, so an order can be cancelled even though stock was left.
+- A release that fails is only logged, so that stock stays reserved until someone fixes it.
+
+---
+
+## Part 15 - Git, and the 53 MB jar I committed
  
 I committed a build jar because `.gitignore` didn't exist at the repo root when I first committed. GitHub warned about a 53 MB file. The fix has two parts.
  
@@ -1597,7 +1806,7 @@ Don't use the orphan-branch trick (`git checkout --orphan`), it throws all the c
  
 ---
  
-## Part 15 - The mistakes I made, and what fixed them
+## Part 16 - The mistakes I made, and what fixed them
  
 Keeping this as a table because I'll make these again.
  
@@ -1623,7 +1832,7 @@ Keeping this as a table because I'll make these again.
 | NPE on `request.email()` | `@Valid` missing, or a broken curl body | Add `@Valid`, use a single-line curl |
 | `No qualifying bean of type HttpSecurity` in a web slice test | Boot 4 slice didn't load security auto-config | Add `spring-boot-starter-security-test` |
 | `Unable to convert claim 'iss' to URL` | `jwt.getIssuer()` returns a URL, mine is a plain string | `jwt.getClaimAsString("iss")` |
-| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 14 |
+| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 15 |
 | Releasing a reservation gave back the wrong amount | `release` overwrote the reservation's quantity instead of adding it to stock | `stock.setQuantity(stock.getQuantity() + reservation.getQuantity())` |
 | Reservation id was never filled in | No generation strategy on the `@Id` | `@GeneratedValue(strategy = GenerationType.IDENTITY)` with a `Long` id, to match `BIGSERIAL` |
 | PUT with a JSON body didn't bind | Bare `int quantity` parameter, no `@RequestBody` | A `StockRequest` record with `@Valid @RequestBody` |
@@ -1640,6 +1849,12 @@ Keeping this as a table because I'll make these again.
 | 404 for a wrong amount and 409 for a missing payment | The two statuses were swapped in `GlobalExceptionHandler` | Swap them back; the controller tests now check status and title |
 | GET and refund returned 400 | `@RequestParam` on an id that's in the path | `@PathVariable` |
 | 401 "Bearer token is malformed" | `$TOKEN` was empty; a shell variable only exists in the tab where it was set | Log in again in the same tab |
+| `Child module ... order-service does not exist` when building from the root | I added it to `<modules>` before it had a `pom.xml` | Create the module's `pom.xml` first |
+| A paid order looked like a failed call | `PaymentResponse` had a field of type `PaymentResponse` instead of `PaymentStatus`, so Jackson couldn't read the reply | Use the right type |
+| 500s and timeouts went straight past my `catch` | I caught `RemoteServiceException`, the one I throw, instead of `RestClientException`, the one Spring throws | Catch theirs, throw yours |
+| Order total of 750 instead of 350 | `total.add(price).multiply(quantity)` multiplies the whole running total | `total.add(price.multiply(quantity))`, and test totals with two items |
+| Out-of-stock orders were charged and `CONFIRMED` | A `catch` block doesn't end the method, so the code carried on to the payment | `return` at the end of the `catch` |
+| A timeout while reserving left stock held | Only `StockUnavailableException` was caught | Catch `RemoteServiceException` too, and release every item that was tried |
  
 ---
  
@@ -1654,7 +1869,8 @@ flowchart LR
     E --> F["user-service: register + login + JWT"]
     F --> H["inventory-service: reserve + release,<br/>JWT-protected"]
     H --> I["payment-service: charge + refund"]
-    I --> G["Gateway, order,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
+    I --> J["order-service: the saga"]
+    J --> G["Gateway,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
     style A fill:#c8e6c9
     style B fill:#c8e6c9
     style C fill:#c8e6c9
@@ -1663,6 +1879,7 @@ flowchart LR
     style F fill:#c8e6c9
     style H fill:#c8e6c9
     style I fill:#c8e6c9
+    style J fill:#c8e6c9
     style G fill:#eeeeee
 ````
  
@@ -1679,11 +1896,16 @@ mvn spring-boot:run -pl catalog-service
 mvn spring-boot:run -pl user-service
 mvn spring-boot:run -pl inventory-service
 mvn spring-boot:run -pl payment-service
+mvn spring-boot:run -pl order-service
+ 
+# run all five at once (containers must be up)
+mvn -T 5 spring-boot:run -pl catalog-service,user-service,inventory-service,payment-service,order-service
  
 # run tests for one module
 mvn clean test -pl user-service
 mvn clean test -pl inventory-service
 mvn clean test -pl payment-service
+mvn clean test -pl order-service
  
 # infrastructure
 cd infra && docker compose up -d
@@ -1691,12 +1913,14 @@ docker exec -it shopstream-postgres psql -U shopstream -d catalog_db
 docker exec -it shopstream-postgres-user psql -U shopstream -d user_db
 docker exec -it shopstream-postgres-inventory psql -U shopstream -d inventory_db
 docker exec -it shopstream-postgres-payment psql -U shopstream -d payment_db
+docker exec -it shopstream-postgres-order psql -U shopstream -d order_db
  
 # health checks
 curl http://localhost:8081/actuator/health
 curl http://localhost:8082/actuator/health
 curl http://localhost:8083/actuator/health
 curl http://localhost:8084/actuator/health
+curl http://localhost:8085/actuator/health
  
 # register and log in
 curl -i -X POST http://localhost:8082/api/auth/register -H "Content-Type: application/json" -d '{"email":"useremail@gmail.com","password":"password12"}'
