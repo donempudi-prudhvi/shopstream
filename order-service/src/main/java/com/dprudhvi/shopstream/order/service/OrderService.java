@@ -74,6 +74,7 @@ public class OrderService{
                 order.setStatus(OrderStatus.CANCELLED);
                 order = orderRepository.save(order);
                 log.warn("Cancelling order {}: could not reserve stock", order.getId(), ex);
+                return toResponse(order);
             }
         
             try{
