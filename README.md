@@ -1,3 +1,77 @@
+# ShopStream
+
+An e-commerce backend made of five Spring Boot services. A customer places an order, stock is reserved, the payment is taken, and **if a step fails, the earlier ones are undone**.
+
+**Java 21 · Spring Boot 4 · PostgreSQL · Flyway · Resilience4j · JWT · Testcontainers · Docker · Maven**
+
+```mermaid
+flowchart LR
+    C(["Customer"]) -->|"register, login"| U["user-service<br/>issues JWTs"]
+    C -->|"place order + JWT"| O["order-service<br/>runs the saga"]
+    O -->|"1. price"| K["catalog-service"]
+    O -->|"2. reserve stock"| I["inventory-service"]
+    O -->|"3. charge"| P["payment-service"]
+
+    style O fill:#e3f2fd,stroke:#1565c0,color:#000
+```
+
+Each service has its own PostgreSQL database, and none of them touches another one's tables. Every call, class by class, is drawn in [docs/REQUEST-FLOWS.md](docs/REQUEST-FLOWS.md).
+
+## The problems it solves
+
+| Problem | How it's handled |
+|---|---|
+| One order spans several databases, so one transaction can't cover it | A **saga** with an undo for each step: stock is released if payment is declined |
+| A request arrives twice | **Idempotent** reserve, release, charge and refund: a repeat changes nothing |
+| Ten customers want the same item at once | **Optimistic locking** with retries: never oversold, and nobody is refused while stock is left |
+| Another service has a short hiccup | **Retries**, but only when the result is unknown, never after a clear "no" |
+| payment-service is down | A **circuit breaker** stops calling it, and new orders are cancelled safely without being charged |
+| A payment call times out, so nobody knows if the customer paid | The order stays `PENDING`, and a `settle` call asks payment-service later |
+
+I stopped payment-service while orders were coming in, started it again, and counted: every unit of stock was accounted for. The details are in [Part 15](#part-15---when-a-service-is-slow-or-down).
+
+**175 automated tests** cover this, including integration tests against a real PostgreSQL and tests with ten threads competing for the same stock.
+
+## Run it
+
+You need Java 21, Maven, Docker and `jq`.
+
+```bash
+git clone https://github.com/donempudi-prudhvi/shopstream.git
+cd shopstream
+docker compose -f infra/docker-compose.yml up -d
+mvn clean install
+mvn -T 5 spring-boot:run -pl catalog-service,user-service,inventory-service,payment-service,order-service
+```
+
+Then, in a second terminal, place an order:
+
+```bash
+EMAIL="me$(date +%s)@test.com"; PASS=$(uuidgen); JSON="Content-Type: application/json"
+curl -s localhost:8082/api/auth/register -H "$JSON" -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}"
+TOKEN=$(curl -s localhost:8082/api/auth/login -H "$JSON" -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" | jq -r .accessToken)
+ID=$(curl -s localhost:8081/api/products -H "$JSON" -d '{"name":"Headphones","price":1500.00}' | jq .id)
+curl -s -X PUT localhost:8083/api/inventory/$ID -H "Authorization: Bearer $TOKEN" -H "$JSON" -d '{"quantity":10}'
+curl -s localhost:8085/api/orders -H "Authorization: Bearer $TOKEN" -H "$JSON" -d "{\"items\":[{\"productId\":$ID,\"quantity\":2}]}" | jq
+```
+
+The order comes back `CONFIRMED`. Ask for 500 instead of 2 and it comes back `CANCELLED`.
+
+## What's next
+
+Kafka with a transactional outbox, then an API gateway, observability and Kubernetes.
+
+## How I built it
+
+I'm building this from scratch to learn, and the rest of this file is my notebook: every step in order, why I did it, and what went wrong. Good places to start:
+
+- [Part 12 - inventory: stock and concurrency](#part-12---inventory-service-stock-reservations-and-checking-jwts)
+- [Part 14 - order-service: the saga](#part-14---order-service-the-saga)
+- [Part 15 - When a service is slow or down](#part-15---when-a-service-is-slow-or-down)
+- [Part 17 - The mistakes I made, and what fixed them](#part-17---the-mistakes-i-made-and-what-fixed-them)
+
+---
+
 # Step by step process to build a java project
  
 **I'm trying to build a java project. A backend-only system where customers place orders, stock is reserved, payment is processed, and notifications go out. I will be building this from scratch, listing every single detail, explaining wherever it is needed. If you want to build the same just read this file thoroughly.**
