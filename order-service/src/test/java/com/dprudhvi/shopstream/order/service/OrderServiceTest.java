@@ -22,7 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.dprudhvi.shopstream.order.client.CatalogClient;
 import com.dprudhvi.shopstream.order.client.InventoryClient;
-import com.dprudhvi.shopstream.order.client.PaymentClient;
+import com.dprudhvi.shopstream.order.client.PaymentGateway;
 import com.dprudhvi.shopstream.order.client.dto.PaymentRequest;
 import com.dprudhvi.shopstream.order.client.dto.PaymentResponse;
 import com.dprudhvi.shopstream.order.client.dto.ProductResponse;
@@ -42,6 +42,9 @@ import com.dprudhvi.shopstream.order.exception.ProductNotFoundException;
 import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
 import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
 import com.dprudhvi.shopstream.order.repository.OrderRepository;
+
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 
 /**
  * Every test places the same order: 2 keyboards at 100.00 and 3 mice at 50.00, so 350.00 in total.
@@ -73,7 +76,7 @@ public class OrderServiceTest {
     private InventoryClient inventoryClient;
 
     @Mock
-    private PaymentClient paymentClient;
+    private PaymentGateway paymentGateway;
 
     @InjectMocks
     private OrderService service;
@@ -85,7 +88,7 @@ public class OrderServiceTest {
         givenProductsExist();
         givenOrderIsSaved();
         givenStockIsReserved();
-        when(paymentClient.chargePayment(CHARGE, TOKEN)).thenReturn(payment(PaymentStatus.COMPLETED));
+        when(paymentGateway.charge(CHARGE, TOKEN)).thenReturn(payment(PaymentStatus.COMPLETED));
 
         OrderResponse response = service.placeOrder(REQUEST, EMAIL, TOKEN);
 
@@ -109,7 +112,7 @@ public class OrderServiceTest {
 
         assertEquals(OrderStatus.CANCELLED, response.status());
         verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
-        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(paymentGateway);
     }
 
     @Test
@@ -124,7 +127,7 @@ public class OrderServiceTest {
         assertEquals(OrderStatus.CANCELLED, response.status());
         verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
         verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);   // the one we never heard back about
-        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(paymentGateway);
     }
 
     @Test
@@ -138,7 +141,7 @@ public class OrderServiceTest {
         assertEquals(OrderStatus.CANCELLED, response.status());
         verify(inventoryClient, never()).reserveStock(RESERVE_MOUSE, TOKEN);
         verify(inventoryClient, never()).releaseStock(ORDER_ID, MOUSE, TOKEN);   // never tried, so nothing to undo
-        verifyNoInteractions(paymentClient);
+        verifyNoInteractions(paymentGateway);
     }
 
     @Test
@@ -163,8 +166,23 @@ public class OrderServiceTest {
         givenProductsExist();
         givenOrderIsSaved();
         givenStockIsReserved();
-        when(paymentClient.chargePayment(CHARGE, TOKEN)).thenReturn(payment(PaymentStatus.DECLINED));
+        when(paymentGateway.charge(CHARGE, TOKEN)).thenReturn(payment(PaymentStatus.DECLINED));
 
+        OrderResponse response = service.placeOrder(REQUEST, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.CANCELLED, response.status());
+        verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
+        verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);
+    }
+    
+    @Test
+    void placeOrder_isCancelled_andReleasesEverything_whenCircuitIsOpen() {
+        
+        givenProductsExist();
+        givenOrderIsSaved();
+        givenStockIsReserved();
+        when(paymentGateway.charge(CHARGE, TOKEN)).thenThrow(
+        CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("payment")));
         OrderResponse response = service.placeOrder(REQUEST, EMAIL, TOKEN);
 
         assertEquals(OrderStatus.CANCELLED, response.status());
@@ -177,7 +195,7 @@ public class OrderServiceTest {
         givenProductsExist();
         givenOrderIsSaved();
         givenStockIsReserved();
-        when(paymentClient.chargePayment(CHARGE, TOKEN)).thenThrow(timeout("payment-service"));
+        when(paymentGateway.charge(CHARGE, TOKEN)).thenThrow(timeout("payment-service"));
 
         OrderResponse response = service.placeOrder(REQUEST, EMAIL, TOKEN);
 
@@ -190,7 +208,7 @@ public class OrderServiceTest {
         givenProductsExist();
         givenOrderIsSaved();
         givenStockIsReserved();
-        when(paymentClient.chargePayment(CHARGE, TOKEN)).thenThrow(new PaymentRejectedException(ORDER_ID));
+        when(paymentGateway.charge(CHARGE, TOKEN)).thenThrow(new PaymentRejectedException(ORDER_ID));
 
         OrderResponse response = service.placeOrder(REQUEST, EMAIL, TOKEN);
 
@@ -207,7 +225,7 @@ public class OrderServiceTest {
 
         assertThrows(ProductNotFoundException.class, () -> service.placeOrder(REQUEST, EMAIL, TOKEN));
 
-        verifyNoInteractions(orderRepository, inventoryClient, paymentClient);
+        verifyNoInteractions(orderRepository, inventoryClient, paymentGateway);
     }
 
     /*-------GET--------*/

@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.dprudhvi.shopstream.order.client.CatalogClient;
 import com.dprudhvi.shopstream.order.client.InventoryClient;
-import com.dprudhvi.shopstream.order.client.PaymentClient;
+import com.dprudhvi.shopstream.order.client.PaymentGateway;
 import com.dprudhvi.shopstream.order.client.dto.PaymentRequest;
 import com.dprudhvi.shopstream.order.client.dto.PaymentResponse;
 import com.dprudhvi.shopstream.order.client.dto.ProductResponse;
@@ -30,21 +30,24 @@ import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
 import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
 import com.dprudhvi.shopstream.order.repository.OrderRepository;
 
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+
 
 @Service
 public class OrderService{
     private final CatalogClient catalogClient;
     private final OrderRepository orderRepository;
     private final InventoryClient inventoryClient;
-    private final PaymentClient paymentClient;
+
+    private final PaymentGateway paymentGateway;
 
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
-    public  OrderService(CatalogClient catalogClient, OrderRepository repository, InventoryClient inventoryClient, PaymentClient paymentClient){
+    public  OrderService(CatalogClient catalogClient, OrderRepository repository, InventoryClient inventoryClient, PaymentGateway paymentGateway){
         this.catalogClient = catalogClient;
         this.orderRepository = repository;
         this.inventoryClient = inventoryClient;
-        this.paymentClient = paymentClient;
+        this.paymentGateway = paymentGateway;
     }
 
     public  OrderResponse placeOrder(OrderRequest request, String email, String token){
@@ -82,7 +85,7 @@ public class OrderService{
         
             try{
                 PaymentRequest paymentRequest = new PaymentRequest(order.getId(), order.getTotalAmount());
-                PaymentResponse payment = paymentClient.chargePayment(paymentRequest, token);
+                PaymentResponse payment = paymentGateway.charge(paymentRequest, token);
 
                 if(payment.status() == PaymentStatus.COMPLETED){
                     order.setStatus(OrderStatus.CONFIRMED);
@@ -90,6 +93,10 @@ public class OrderService{
                     releaseAll(order.getId(), attempted, token);
                     order.setStatus(OrderStatus.CANCELLED);
                 }
+            }catch(CallNotPermittedException ex){
+                log.warn("Payment circuit is open, cancelling order {}", order.getId());
+                releaseAll(order.getId(), attempted, token);
+                order.setStatus(OrderStatus.CANCELLED);
             }catch(PaymentRejectedException | RemoteServiceException ex){
                 log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
             }

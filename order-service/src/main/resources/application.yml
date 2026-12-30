@@ -25,3 +25,14 @@ app:
     catalog-url: http://localhost:8081
     inventory-url: http://localhost:8083
     payment-url: http://localhost:8084
+resilience4j:
+  circuitbreaker:
+    instances:
+      payment:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        record-exceptions:
+          - com.dprudhvi.shopstream.order.exception.RemoteServiceException
