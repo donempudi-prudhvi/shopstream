@@ -147,9 +147,10 @@ Where I've got to so far:
 - Maven multi-module skeleton, written by hand
 - `catalog-service`: full CRUD on PostgreSQL, Flyway migrations, validation, error handling, three layers of tests
 - `user-service`: register, login, BCrypt password hashing, signed JWTs, tests
-- `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues, four layers of tests including a concurrency test
+- `inventory-service`: stock and reservations with optimistic locking, idempotent reserve and release, protected by the JWTs that user-service issues, four layers of tests including a concurrency test, and a retry for requests that lose a version race
 - `payment-service`: simulated payments with idempotent charge and refund, `BigDecimal` money, three layers of tests
 - `order-service`: the saga that ties the others together, with HTTP clients, timeouts and compensation when a step fails, four layers of tests
+- Resilience in `order-service`: retries, a circuit breaker around payment, and a way to settle orders whose payment result is unknown
 - Git history cleaned up
  
 ## The big picture first
@@ -1221,12 +1222,13 @@ Wrapper types (`Long`, `Integer`) everywhere in entities and DTOs. A primitive c
 
 Two requests read the same stock row (say 1 unit left), both decide there's enough, both subtract. Without protection the second write overwrites the first and I've sold the same unit twice.
 
-With `@Version`, Hibernate adds the version to every update: `UPDATE stock_item SET available_quantity = ?, version = version + 1 WHERE product_id = ? AND version = ?`. The first request wins and bumps the version. The second request's `WHERE` matches nothing, Hibernate notices zero rows changed and throws `OptimisticLockingFailureException`, which my handler turns into a 409. Nothing is locked while the requests run, so it's cheap when conflicts are rare.
+With `@Version`, Hibernate adds the version to every update: `UPDATE stock_item SET available_quantity = ?, version = version + 1 WHERE product_id = ? AND version = ?`. The first request wins and bumps the version. The second request's `WHERE` matches nothing, Hibernate notices zero rows changed and throws `OptimisticLockingFailureException`, which my handler turns into a 409. Nothing is locked while the requests run, so it's cheap when conflicts are rare. `reserve` and `release` try again before giving up with that 409; see [Part 15](#part-15---when-a-service-is-slow-or-down).
 
 ### Service
 
 ````java
 @Transactional
+@Retryable(includes = OptimisticLockingFailureException.class, maxRetries = 10, delay = 20, jitter = 20)
 public ReservationResponse reserve(Long orderId, Long productId, int quantity) {
     Optional<Reservation> existing = reservationRepository.findByOrderIdAndProductId(orderId, productId);
     if (existing.isPresent()) {
@@ -1249,6 +1251,7 @@ public ReservationResponse reserve(Long orderId, Long productId, int quantity) {
 }
 
 @Transactional
+@Retryable(includes = OptimisticLockingFailureException.class, maxRetries = 10, delay = 20, jitter = 20)
 public void release(Long orderId, Long productId) {
     Reservation reservation = reservationRepository.findByOrderIdAndProductId(orderId, productId)
             .orElseThrow(() -> new ReservationNotFoundException(orderId, productId));
@@ -1299,7 +1302,7 @@ Same `ProblemDetail` style as the other services, in `GlobalExceptionHandler`:
 | `StockNotFoundException` | 404 | no stock row for that product |
 | `ReservationNotFoundException` | 404 | releasing something never reserved |
 | `InsufficientStockException` | 409 | asking for more than is available |
-| `OptimisticLockingFailureException` | 409 | someone else changed the stock first |
+| `OptimisticLockingFailureException` | 409 | someone else changed the stock first, and the retries ran out |
 | `DataIntegrityViolationException` | 409 | a database constraint said no (e.g. the `UNIQUE` pair) |
 
 ### Security: inventory only checks tokens
@@ -1394,7 +1397,7 @@ docker exec shopstream-postgres-inventory psql -U shopstream -d inventory_db -c 
 
 Re-running the script needs new order ids. Order 1001 is now `RELEASED`, so reserving it again just returns that reservation without touching stock. That's idempotency doing its job, not a bug.
 
-### Tests: four layers, 29 in total
+### Tests: four layers, 31 in total
 
 ````
 mvn clean test -pl inventory-service
@@ -1424,7 +1427,7 @@ Each layer proves something the one before it can't.
 - Reading the same stock row twice, saving one copy, then saving the stale one throws `OptimisticLockingFailureException`. That's `@Version` working.
 - All tests share one container, so each uses its own product and order ids.
 
-**4. `InventoryConcurrencyTest` (Testcontainers, 2 tests).** Ten threads, ten different orders, each asking for one unit at the same instant.
+**4. `InventoryConcurrencyTest` (Testcontainers, 4 tests).** Ten threads, ten different orders, each asking for one unit at the same instant.
 
 - Two `CountDownLatch`es line them up: every thread counts down `ready` and waits on `go`, then the main thread opens `go`. Without that, the first thread often finishes before the last one starts and nothing actually races.
 - Each thread calls the `InventoryService` bean, so each runs in its own transaction, just like real concurrent requests.
@@ -1432,10 +1435,12 @@ Each layer proves something the one before it can't.
 - **Last unit:** stock 1. Exactly one thread wins, stock ends at 0, one reservation row.
 - **Stock 5:** the assertion is an invariant, `remaining stock + reserved units = 5`, not "exactly 5 succeed".
 
-That second test taught me the most. With optimistic locking, a request can fail **even though stock is left**: several threads read version 0, one wins, the rest throw. Safe, because nothing is oversold, but a customer gets a 409 they didn't deserve. The two standard fixes, for later:
+- **Stock 10, ten threads:** everyone succeeds.
+- **Stock 5, ten threads:** all 5 are sold, and the other five are told it's out of stock.
 
-1. Retry on `OptimisticLockingFailureException` (Resilience4j or Spring Retry).
-2. A single conditional update: `UPDATE stock_item SET available_quantity = available_quantity - ? WHERE product_id = ? AND available_quantity >= ?`. One row updated means you got the units, zero means you didn't, and there's no read-then-write gap to conflict on.
+The stock-of-5 invariant test taught me the most. With optimistic locking alone, a request can fail **even though stock is left**: several threads read version 0, one wins, the rest throw. Safe, because nothing is oversold, but a customer gets a 409 they didn't deserve. The last two tests were added with the fix, a retry, and they fail without it. That story is in [Part 15](#part-15---when-a-service-is-slow-or-down).
+
+The other standard fix is a single conditional update: `UPDATE stock_item SET available_quantity = available_quantity - ? WHERE product_id = ? AND available_quantity >= ?`. One row updated means you got the units, zero means you didn't, and there's no read-then-write gap to conflict on.
 
 ---
 
@@ -1642,12 +1647,20 @@ CREATE TABLE order_item(
 - `order_item.order_id` is a real foreign key, since both tables live in the same database. `product_id` isn't, because products live in catalog's database.
 - `unit_price` is copied from catalog when the order is placed. If the price changes tomorrow, old orders must not.
 
+`V2__orders_created_at_with_time_zone.sql` came later, because every `createdAt` was 5½ hours in the future:
+
+````sql
+ALTER TABLE orders ALTER COLUMN created_at TYPE TIMESTAMPTZ;
+````
+
+`TIMESTAMP` stores a clock reading with no time zone. Postgres wrote the time in Hyderabad, and Hibernate read it back as UTC. `TIMESTAMPTZ` stores an exact moment. It matters here because `settle` (Part 15) depends on how old an order is.
+
 ### Entities: one order, many items
 
 - `OrderItem` holds the foreign key, so it's the **owning side** of the relationship. `Order.items` is `mappedBy = "order"`.
 - `addItem` sets both sides. Adding to the list alone leaves `order_id` null and the insert fails.
 - `cascade = CascadeType.ALL` means one `save(order)` stores the items too.
-- Items are loaded lazily, so reading them needs an open transaction. That's why `getById` is `@Transactional(readOnly = true)`.
+- Items are loaded lazily, so reading them needs an open transaction. That's why `getById` is `@Transactional(readOnly = true)`. `settle` can't have a transaction, because it makes an HTTP call, so the repository method has `@EntityGraph(attributePaths = "items")`, which loads the order and its items together.
 
 ### Calling other services: `RestClient`
 
@@ -1687,13 +1700,16 @@ try {
 }
 
 try {
-    PaymentResponse payment = paymentClient.chargePayment(paymentRequest, token);
+    PaymentResponse payment = paymentGateway.charge(paymentRequest, token);
     if (payment.status() == PaymentStatus.COMPLETED) {
         order.setStatus(OrderStatus.CONFIRMED);
     } else {
         releaseAll(order.getId(), attempted, token);
         order.setStatus(OrderStatus.CANCELLED);
     }
+} catch (CallNotPermittedException ex) {                   // circuit breaker is open: the charge was never sent
+    releaseAll(order.getId(), attempted, token);
+    order.setStatus(OrderStatus.CANCELLED);
 } catch (PaymentRejectedException | RemoteServiceException ex) {
     log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
 }
@@ -1705,6 +1721,7 @@ return toResponse(order);
 - **Add to the list before reserving.** If the call times out, the stock may have been reserved anyway, so that item has to be released too.
 - **`releaseAll` has its `try/catch` inside the loop.** One failed release must not stop the others.
 - **The two "don't know" cases end differently.** If reserving times out, cancelling is safe, because releasing does no harm. If charging times out, the customer may have paid, so the order stays `PENDING` and keeps its stock.
+- **`paymentGateway` is the circuit breaker** around `PaymentClient`. It's explained in Part 15.
 
 ### Endpoints
 
@@ -1712,6 +1729,7 @@ return toResponse(order);
 |---|---|---|---|
 | `POST` | `/api/orders` | `{"items": [{"productId": 1, "quantity": 2}]}` | 201 with the order |
 | `GET` | `/api/orders/{id}` | none | 200 with the order |
+| `POST` | `/api/orders/{id}/settle` | none | 200 with the order, changed or not (Part 15) |
 
 - **The body has no price and no email.** The price comes from catalog and the email from the token. Otherwise anyone could set their own price or order as someone else.
 - **A `CANCELLED` order is still a 201.** The order was created; its status says how it went.
@@ -1725,9 +1743,10 @@ return toResponse(order);
 | `ProductNotFoundException` | 404 | catalog doesn't know the product; nothing is saved |
 | `OrderNotFoundException` | 404 | no such order, or it belongs to someone else |
 | `DataIntegrityViolationException` | 409 | the same product listed twice |
+| `OptimisticLockingFailureException` | 409 | two requests settled the same order at once |
 | `RemoteServiceException` | 503 | catalog can't be reached |
 
-The 503 and 409 handlers also log the exception. The caller gets a short, safe message and the log gets the full cause.
+The 503 and data-conflict handlers also log the exception. The caller gets a short, safe message and the log gets the full cause.
 
 ### Trying it for real
 
@@ -1753,33 +1772,133 @@ With 10 keyboards (2,500.00) and 10 mice (800.00) in stock, I placed three order
 
 9 keyboards and 8 mice were left, so only the confirmed order used any stock.
 
-### Tests: four layers, 51 in total
+### Tests: four layers, 77 in total
 
 ````
 mvn clean test -pl order-service
 ````
 
-**1. `OrderServiceTest` (Mockito, 11 tests).** The saga's decisions, with the repository and all three clients mocked.
+**1. `OrderServiceTest` (Mockito, 20 tests).** The decisions in `placeOrder` and `settle`, with the repository, both clients and the payment gateway mocked.
 
-- `verifyNoInteractions(paymentClient)` proves a cancelled order is never charged.
+- `verifyNoInteractions(paymentGateway)` proves a cancelled order is never charged.
 - `thenAnswer` plays the database's part: it sets the id and returns the same order.
 - `releaseStock` is `void`, so making it fail is `doThrow(...).when(...)`, not `when(...).thenThrow(...)`.
 
-**2. `OrderControllerTest` (`@WebMvcTest`, 14 tests).** Status codes, validation, and that the email comes from the token even if the body contains another one.
+**2. `OrderControllerTest` (`@WebMvcTest`, 18 tests).** Status codes, validation, and that the email comes from the token even if the body contains another one.
 
-**3. Client tests (`MockRestServiceServer`, 18 tests).** MockMvc in reverse: the client is real and the service it calls is fake. They check what is sent (URL, method, token, body) and what each answer turns into.
+**3. Client tests (`MockRestServiceServer`, 29 tests).** MockMvc in reverse: the client is real and the service it calls is fake. They check what is sent (URL, method, token, body) and what each answer turns into. `ClientRetryTest` counts the calls: a 500 followed by a success is 2 calls, a 500 every time is 3, and a clear no is 1.
 
-**4. `OrderIntegrationTest` (Testcontainers, 8 tests).** The whole app with a real Postgres and real signed tokens; only the three clients are fake. One test looks around at the moment inventory is called and checks that the order is already saved and that no transaction is open. It fails if `placeOrder` ever gets `@Transactional`.
+**4. `OrderIntegrationTest` (Testcontainers, 10 tests).** The whole app with a real Postgres and real signed tokens; only the three clients are fake. One test looks around at the moment inventory is called and checks that the order is already saved and that no transaction is open. It fails if `placeOrder` ever gets `@Transactional`. Another settles an old order, and fails without `@EntityGraph`. No Mockito test can notice that, because its orders are plain objects with the items already there.
 
 ### What it can't do yet
 
-- Nothing goes back to a `PENDING` order to find out whether it was paid.
-- Inventory answers 409 both for "not enough stock" and for a lost version race, so an order can be cancelled even though stock was left.
-- A release that fails is only logged, so that stock stays reserved until someone fixes it.
+- A release that still fails after its retries is only logged, so that stock stays reserved until someone fixes it.
+- Someone has to call `settle`. A scheduled job would be better, but payment-service wants a token and a job has no logged-in customer.
+- Only payment has a circuit breaker.
 
 ---
 
-## Part 15 - Git, and the 53 MB jar I committed
+## Part 15 - When a service is slow or down
+
+The saga in Part 14 is safe when something fails, but it gives up at the first problem. This part makes it try harder, and also stop trying when that's pointless. Three tools, for three different kinds of trouble:
+
+| Trouble | Tool | What happens to the order |
+|---|---|---|
+| A short hiccup | Retry | Usually `CONFIRMED` on the next try |
+| A long outage | Circuit breaker | `CANCELLED` straight away; nothing was charged |
+| "Did the customer pay?" | `settle` | `PENDING` now, sorted out later |
+
+### Retry
+
+Spring Framework 7 has this built in, so there's no new dependency. `@EnableResilientMethods` goes on the application class and `@Retryable` on the method.
+
+**In inventory-service**, `reserve` and `release` try again when they lose a version race:
+
+````java
+@Transactional
+@Retryable(includes = OptimisticLockingFailureException.class, maxRetries = 10, delay = 20, jitter = 20)
+````
+
+The retry goes around the transaction, so every try reads the stock again in a fresh one. With 10 buyers at the same moment and 10 units in stock, 1 got through without the retry, and all 10 with it.
+
+**In order-service**, every client method that calls another service has:
+
+````java
+@Retryable(includes = RemoteServiceException.class, maxRetries = 2, delay = 200, jitter = 100)
+````
+
+- **Only "don't know" is retried.** Out of stock is an answer, and asking again won't change it.
+- **It's only safe because the other side is idempotent.** If the first charge went through and only the reply got lost, the second one returns the same payment.
+- **`jitter`** adds a little randomness to the wait, so many callers don't all come back at the same instant.
+- **It works through a proxy.** Calling the method from inside the same class, or on an object made with `new`, skips the retry.
+
+### Circuit breaker
+
+If payment-service is down for ten minutes, retrying makes it worse: every order waits for three failed calls. A circuit breaker counts failures and, after too many, stops calling for a while.
+
+| State | What it does |
+|---|---|
+| Closed | Everything is normal, calls go through |
+| Open | Calls are refused at once with `CallNotPermittedException` |
+| Half-open | After the wait, a few test calls decide whether to close or open again |
+
+This one is Resilience4j. The parent's `dependencyManagement` holds the version of `resilience4j-spring-boot4`, because `resilience4j-bom` 2.4.0 doesn't list the Boot 4 module. order-service adds that plus `spring-boot-starter-aspectj`, which makes the annotation work.
+
+````yaml
+resilience4j:
+  circuitbreaker:
+    instances:
+      payment:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 2
+        record-exceptions:
+          - com.dprudhvi.shopstream.order.exception.RemoteServiceException
+````
+
+In words: look at the last 10 calls. Once there are at least 5, open if half or more failed. Wait 30 seconds, then let 2 test calls through.
+
+**The breaker has to go around the retry.** That's why it has its own small class, `PaymentGateway`, which calls `PaymentClient`. With both annotations on the same method, Spring put the retry on the outside, and each try went through the breaker separately. Then the first two tries could be sent, the breaker could open, and the third be refused. The saga would see "never sent" and cancel an order the customer may have paid for. With the breaker outside, refused means that nothing was sent for that order, so cancelling is safe.
+
+### Settling a `PENDING` order
+
+`POST /api/orders/{id}/settle` asks payment-service what happened, using `GET /api/payments/{orderId}`:
+
+| payment-service says | The order becomes |
+|---|---|
+| `COMPLETED` | `CONFIRMED` |
+| `DECLINED` | `CANCELLED`, stock released |
+| 404, no payment | `CANCELLED`, stock released |
+| No answer, or the breaker is open | Stays `PENDING`; try again later |
+
+- **Only orders older than 5 minutes.** A brand new order is also `PENDING` for a moment, before it's charged. Asking right then would give a 404, the order would be cancelled, and then the charge would go through.
+- **An open breaker means the opposite here.** In `placeOrder` it's the *charge* that was never sent, so cancel. In `settle` it's only the *question* that was never sent, and the earlier charge may have gone through, so leave the order alone.
+
+### Trying it for real
+
+With all five services running, I stopped payment-service, placed orders, and started it again:
+
+| What I did | Result |
+|---|---|
+| First orders with payment down | `PENDING`, about half a second each because of the retries |
+| Orders after the breaker opened | `CANCELLED` in about 0.03 seconds |
+| `settle` on an order that was never charged | `CANCELLED` |
+| `settle` on an order with a payment | `CONFIRMED` |
+| A new order after the 30 second wait | `CONFIRMED` |
+
+At the end, the stock left plus the stock still reserved added up to the 100 I started with. Nothing was lost and nothing was sold twice.
+
+To avoid waiting 5 minutes for `settle`, make an order older in the database:
+
+````
+docker exec shopstream-postgres-order psql -U shopstream -d order_db -c "UPDATE orders SET created_at = now() - interval '10 minutes' WHERE id = 5"
+````
+
+---
+
+## Part 16 - Git, and the 53 MB jar I committed
  
 I committed a build jar because `.gitignore` didn't exist at the repo root when I first committed. GitHub warned about a 53 MB file. The fix has two parts.
  
@@ -1806,7 +1925,7 @@ Don't use the orphan-branch trick (`git checkout --orphan`), it throws all the c
  
 ---
  
-## Part 16 - The mistakes I made, and what fixed them
+## Part 17 - The mistakes I made, and what fixed them
  
 Keeping this as a table because I'll make these again.
  
@@ -1832,7 +1951,7 @@ Keeping this as a table because I'll make these again.
 | NPE on `request.email()` | `@Valid` missing, or a broken curl body | Add `@Valid`, use a single-line curl |
 | `No qualifying bean of type HttpSecurity` in a web slice test | Boot 4 slice didn't load security auto-config | Add `spring-boot-starter-security-test` |
 | `Unable to convert claim 'iss' to URL` | `jwt.getIssuer()` returns a URL, mine is a plain string | `jwt.getClaimAsString("iss")` |
-| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 15 |
+| 53 MB jar pushed to GitHub | No `.gitignore` at the root | See Part 16 |
 | Releasing a reservation gave back the wrong amount | `release` overwrote the reservation's quantity instead of adding it to stock | `stock.setQuantity(stock.getQuantity() + reservation.getQuantity())` |
 | Reservation id was never filled in | No generation strategy on the `@Id` | `@GeneratedValue(strategy = GenerationType.IDENTITY)` with a `Long` id, to match `BIGSERIAL` |
 | PUT with a JSON body didn't bind | Bare `int quantity` parameter, no `@RequestBody` | A `StockRequest` record with `@Valid @RequestBody` |
@@ -1855,6 +1974,11 @@ Keeping this as a table because I'll make these again.
 | Order total of 750 instead of 350 | `total.add(price).multiply(quantity)` multiplies the whole running total | `total.add(price.multiply(quantity))`, and test totals with two items |
 | Out-of-stock orders were charged and `CONFIRMED` | A `catch` block doesn't end the method, so the code carried on to the payment | `return` at the end of the `catch` |
 | A timeout while reserving left stock held | Only `StockUnavailableException` was caught | Catch `RemoteServiceException` too, and release every item that was tried |
+| `'dependencies.dependency.version' ... is missing` for Resilience4j | `resilience4j-bom` doesn't list the Boot 4 module, and my block was also outside `<dependencies>` | Give `resilience4j-spring-boot4` its version in the parent's `dependencyManagement` |
+| `createdAt` was 5½ hours in the future | `TIMESTAMP` has no time zone, and Hibernate read it as UTC | `TIMESTAMPTZ`, in a new migration (only order-service so far) |
+| Stack traces in the output of a green test run | My own log lines, from tests that make things fail on purpose | Look at the last lines: `Failures: 0, Errors: 0` and `BUILD SUCCESS` |
+| All tests passed, but `settle` would have returned a 500 | `{orderId}` in the URL had no value, and no test called the new method yet | Pass the id, and write the test before trusting green |
+| A test for `getPayment` that could never fail for the right reason | It was copied and still called `chargePayment` | Check that a new test fails when the code is broken |
  
 ---
  
@@ -1870,7 +1994,8 @@ flowchart LR
     F --> H["inventory-service: reserve + release,<br/>JWT-protected"]
     H --> I["payment-service: charge + refund"]
     I --> J["order-service: the saga"]
-    J --> G["Gateway,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
+    J --> K["Retries, circuit breaker,<br/>settling unknown payments"]
+    K --> G["Gateway,<br/>Kafka, Redis, observability,<br/>Kubernetes, CI/CD"]
     style A fill:#c8e6c9
     style B fill:#c8e6c9
     style C fill:#c8e6c9
@@ -1880,6 +2005,7 @@ flowchart LR
     style H fill:#c8e6c9
     style I fill:#c8e6c9
     style J fill:#c8e6c9
+    style K fill:#c8e6c9
     style G fill:#eeeeee
 ````
  

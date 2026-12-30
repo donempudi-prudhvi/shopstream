@@ -7,11 +7,13 @@ Every endpoint, end to end, with the real class and method names. Start with dia
 - [3. How an order ends](#3-how-an-order-ends)
 - [4. Placing an order, in time order](#4-placing-an-order-in-time-order)
 - [5. Reading an order](#5-reading-an-order)
-- [6. user-service: register and login](#6-user-service-register-and-login)
-- [7. catalog-service: products](#7-catalog-service-products)
-- [8. inventory-service: set stock, reserve, release](#8-inventory-service-set-stock-reserve-release)
-- [9. payment-service: charge, get, refund](#9-payment-service-charge-get-refund)
-- [10. Every endpoint in one table](#10-every-endpoint-in-one-table)
+- [6. Settling a pending order](#6-settling-a-pending-order)
+- [7. Inside a payment call: breaker and retry](#7-inside-a-payment-call-breaker-and-retry)
+- [8. user-service: register and login](#8-user-service-register-and-login)
+- [9. catalog-service: products](#9-catalog-service-products)
+- [10. inventory-service: set stock, reserve, release](#10-inventory-service-set-stock-reserve-release)
+- [11. payment-service: charge, get, refund](#11-payment-service-charge-get-refund)
+- [12. Every endpoint in one table](#12-every-endpoint-in-one-table)
 
 ---
 
@@ -30,6 +32,7 @@ flowchart TB
         OR["OrderRepository<br/>save()"]
         CC["CatalogClient<br/>getProduct()"]
         IC["InventoryClient<br/>reserveStock()"]
+        PG["PaymentGateway<br/>charge()"]
         PC["PaymentClient<br/>chargePayment()"]
     end
 
@@ -63,7 +66,7 @@ flowchart TB
     OS -->|"4"| CC -->|"HTTP GET"| KC --> KS --> KR --> KDB
     OS -->|"5 and 8"| OR --> ODB
     OS -->|"6"| IC -->|"HTTP POST + JWT"| NF --> NC --> NS --> NR --> NDB
-    OS -->|"7"| PC -->|"HTTP POST + JWT"| PF --> PT --> PS --> PR --> PDB
+    OS -->|"7"| PG --> PC -->|"HTTP POST + JWT"| PF --> PT --> PS --> PR --> PDB
 
     style ORDER fill:#e3f2fd,stroke:#1565c0,color:#000
     style CATALOG fill:#f1f8e9,stroke:#558b2f,color:#000
@@ -79,13 +82,14 @@ flowchart TB
 | 4 | `CatalogClient.getProduct` | Once per item: fetches the price, which is copied into the `OrderItem` |
 | 5 | `OrderRepository.save` | The order and its items are saved as `PENDING` |
 | 6 | `InventoryClient.reserveStock` | Once per item: stock goes down and a `RESERVED` row is written |
-| 7 | `PaymentClient.chargePayment` | Charges the total: `COMPLETED` or `DECLINED` |
+| 7 | `PaymentGateway.charge`, then `PaymentClient.chargePayment` | The gateway is the circuit breaker, the client makes the call. Charges the total: `COMPLETED` or `DECLINED` |
 | 8 | `OrderRepository.save` | The final status is saved, and the caller gets a 201 |
 
-Two things that are easy to miss:
+Three things that are easy to miss:
 
 - **The customer's own token travels along** to inventory and payment, so both check it again. Catalog has no security, so it gets no token.
 - **No service touches another one's database.** The only way in is through its controller.
+- **Every call to another service is tried up to 3 times** when the answer is "don't know". [Diagram 7](#7-inside-a-payment-call-breaker-and-retry) shows how.
 
 ---
 
@@ -131,10 +135,10 @@ flowchart TB
     SAVE -->|"same product twice"| N409["409<br/>nothing saved"]
     SAVE --> RES{"inventoryClient<br/>.reserveStock()<br/>for each item"}
     RES -->|"StockUnavailableException<br/>or RemoteServiceException"| REL1["releaseAll()<br/>every item that was tried"]
-    REL1 --> CAN["CANCELLED<br/>never charged, or declined"]
-    RES -->|"all reserved"| PAY{"paymentClient<br/>.chargePayment()"}
+    REL1 --> CAN["CANCELLED<br/>the customer has not paid"]
+    RES -->|"all reserved"| PAY{"paymentGateway<br/>.charge()"}
     PAY -->|"COMPLETED"| CON["CONFIRMED"]
-    PAY -->|"DECLINED"| REL2["releaseAll()"]
+    PAY -->|"DECLINED, or<br/>CallNotPermittedException"| REL2["releaseAll()"]
     REL2 --> CAN
     PAY -->|"RemoteServiceException or<br/>PaymentRejectedException"| PEN["PENDING<br/>stock is kept, because the<br/>customer may have paid"]
 
@@ -147,6 +151,8 @@ flowchart TB
 ```
 
 `CONFIRMED`, `CANCELLED` and `PENDING` are all a **201**, because the order was created. The red boxes are errors, and no order exists afterwards.
+
+`CallNotPermittedException` means the circuit breaker is open, so the charge was never sent. A `PENDING` order is sorted out later by [settle](#6-settling-a-pending-order).
 
 ---
 
@@ -163,7 +169,7 @@ sequenceDiagram
     participant R as OrderRepository
     participant K as CatalogClient
     participant I as InventoryClient
-    participant P as PaymentClient
+    participant P as PaymentGateway
 
     U->>C: POST /api/orders + JWT
     C->>S: placeOrder(request, email, token)
@@ -187,12 +193,18 @@ sequenceDiagram
         S->>R: save(order) as CANCELLED
         S-->>C: OrderResponse CANCELLED
     else everything reserved
-        S->>P: chargePayment(request, token)
+        S->>P: charge(request, token)
         alt COMPLETED
             P-->>S: PaymentResponse COMPLETED
             S->>R: save(order) as CONFIRMED
         else DECLINED
             P-->>S: PaymentResponse DECLINED
+            loop each item
+                S->>I: releaseStock(orderId, productId, token)
+            end
+            S->>R: save(order) as CANCELLED
+        else circuit breaker is open, nothing was sent
+            P--xS: CallNotPermittedException
             loop each item
                 S->>I: releaseStock(orderId, productId, token)
             end
@@ -223,10 +235,9 @@ sequenceDiagram
     U->>C: GET /api/orders/1 + JWT
     C->>S: getById(id, email from the JWT)
     S->>R: findByIdAndCustomerEmail(id, email)
-    R->>D: SELECT from orders
+    R->>D: SELECT orders joined with order_item (@EntityGraph)
     alt found
-        D-->>S: Order
-        S->>D: SELECT from order_item (lazy, during toResponse)
+        D-->>S: Order with its items
         S-->>C: OrderResponse
         C-->>U: 200
     else missing, or someone else's order
@@ -237,7 +248,73 @@ sequenceDiagram
 
 ---
 
-## 6. user-service: register and login
+## 6. Settling a pending order
+
+`POST /api/orders/{id}/settle` finds out whether an old `PENDING` order was paid.
+
+```mermaid
+flowchart TB
+    START(["settle()"]) --> FIND{"orderRepository<br/>.findByIdAndCustomerEmail()"}
+    FIND -->|"missing, or<br/>someone else's"| N404["404"]
+    FIND -->|"found"| OLD{"PENDING and older<br/>than 5 minutes?"}
+    OLD -->|"no"| SAME["200, unchanged<br/>payment-service isn't asked"]
+    OLD -->|"yes"| ASK{"paymentGateway.find()<br/>GET /api/payments/{orderId}"}
+    ASK -->|"COMPLETED"| CON["CONFIRMED"]
+    ASK -->|"DECLINED, or<br/>PaymentNotFoundException"| REL["releaseAll()"]
+    REL --> CAN["CANCELLED"]
+    ASK -->|"RemoteServiceException or<br/>CallNotPermittedException"| PEN["200, still PENDING<br/>try again later"]
+
+    style CON fill:#c8e6c9,color:#000
+    style CAN fill:#ffe0b2,color:#000
+    style PEN fill:#fff9c4,color:#000
+    style SAME fill:#fff9c4,color:#000
+    style N404 fill:#ffcdd2,color:#000
+```
+
+- **Why 5 minutes:** a brand new order is also `PENDING` until it's charged. Asking too early would cancel an order that is about to be paid.
+- **An open breaker means the opposite of diagram 3.** There, the charge was never sent, so the order is cancelled. Here, only the question was never sent, so the order is left alone.
+- If two requests settle the same order at once, `@Version` lets one win and the other gets a 409.
+
+---
+
+## 7. Inside a payment call: breaker and retry
+
+What happens between `OrderService` and payment-service, for both `charge()` and `find()`.
+
+```mermaid
+sequenceDiagram
+    participant S as OrderService
+    participant G as PaymentGateway<br/>@CircuitBreaker
+    participant P as PaymentClient<br/>@Retryable
+    participant X as payment-service
+
+    S->>G: charge(request, token)
+    alt breaker is open
+        G--xS: CallNotPermittedException, nothing is sent
+    else breaker is closed, or half-open with a test call left
+        G->>P: chargePayment(request, token)
+        loop up to 3 tries, about 200 ms apart
+            P->>X: POST /api/payments
+            X-->>P: an answer, an error, or a timeout
+            Note over P: any clear answer ends the loop
+        end
+        alt clear answer
+            P-->>G: PaymentResponse or PaymentRejectedException
+            G-->>S: passed on, doesn't count as a failure
+        else still don't know
+            P--xG: RemoteServiceException
+            G--xS: passed on, counts as one failure
+        end
+    end
+```
+
+- **The breaker is outside the retry.** So "refused" always means that nothing was sent for that call.
+- **It opens** when at least 5 of the last 10 calls are in and half or more failed. After 30 seconds it lets 2 test calls through.
+- `CatalogClient` and `InventoryClient` have the same retry, but no breaker.
+
+---
+
+## 8. user-service: register and login
 
 Both are public, because this is where the token comes from.
 
@@ -282,7 +359,7 @@ sequenceDiagram
 
 ---
 
-## 7. catalog-service: products
+## 9. catalog-service: products
 
 All five endpoints have the same shape.
 
@@ -303,7 +380,7 @@ flowchart LR
 
 ---
 
-## 8. inventory-service: set stock, reserve, release
+## 10. inventory-service: set stock, reserve, release
 
 ```mermaid
 sequenceDiagram
@@ -357,11 +434,11 @@ sequenceDiagram
     end
 ```
 
-If two requests change the same stock row at once, `@Version` lets one win. The other gets `OptimisticLockingFailureException`, which is a 409.
+If two requests change the same stock row at once, `@Version` lets one win. The other gets `OptimisticLockingFailureException`. `reserve` and `release` then start again in a new transaction, up to 10 more times, and only answer 409 if they keep losing. `setStock` doesn't retry.
 
 ---
 
-## 9. payment-service: charge, get, refund
+## 11. payment-service: charge, get, refund
 
 ```mermaid
 sequenceDiagram
@@ -411,11 +488,11 @@ sequenceDiagram
     end
 ```
 
-order-service only calls the first one. GET and refund work, but nothing uses them yet.
+order-service calls the first one when it places an order and the GET when it settles one. Refund works, but nothing uses it yet.
 
 ---
 
-## 10. Every endpoint in one table
+## 12. Every endpoint in one table
 
 Read each row from left to right: that's the path the call takes.
 
@@ -439,5 +516,6 @@ Read each row from left to right: that's the path the call takes.
 | `GET /api/payments/{orderId}` | `PaymentController.getByOrderId` | `PaymentService.getByOrderId` | `PaymentRepository.findByOrderId` | `payment` |
 | `POST /api/payments/{orderId}/refund` | `PaymentController.refund` | `PaymentService.refund` | `PaymentRepository.findByOrderId`, `saveAndFlush` | `payment` |
 | **order-service :8085** | | | | |
-| `POST /api/orders` | `OrderController.placeOrder` | `OrderService.placeOrder` | `OrderRepository.save`, `CatalogClient`, `InventoryClient`, `PaymentClient` | `orders`, `order_item` |
+| `POST /api/orders` | `OrderController.placeOrder` | `OrderService.placeOrder` | `OrderRepository.save`, `CatalogClient`, `InventoryClient`, `PaymentGateway` | `orders`, `order_item` |
 | `GET /api/orders/{id}` | `OrderController.getOrderDetails` | `OrderService.getById` | `OrderRepository.findByIdAndCustomerEmail` | `orders`, `order_item` |
+| `POST /api/orders/{id}/settle` | `OrderController.settle` | `OrderService.settle` | `OrderRepository.findByIdAndCustomerEmail`, `save`, `PaymentGateway`, `InventoryClient` | `orders`, `order_item` |
