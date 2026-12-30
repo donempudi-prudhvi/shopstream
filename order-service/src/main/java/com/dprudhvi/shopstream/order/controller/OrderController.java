@@ -40,6 +40,12 @@ public class OrderController {
        OrderResponse response =  this.service.getById(id, jwt.getSubject());
        return ResponseEntity.status(HttpStatus.OK).body(response);
      }   
+
+     @PostMapping("/{id}/settle")
+    public ResponseEntity<OrderResponse> settle(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt){
+        OrderResponse response = service.settle(id,jwt.getSubject(), jwt.getTokenValue());
+        return ResponseEntity.status(HttpStatus.OK).body(response);
+    }
         
     
 }

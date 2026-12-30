@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -200,6 +201,43 @@ public class OrderControllerTest {
         verifyNoInteractions(service);
     }
 
+    /*-------SETTLE--------*/
+
+    @Test
+    void settle_returns200_andTakesEmailAndTokenFromTheJwt() throws Exception {
+        when(service.settle(1L, EMAIL, "raw-token")).thenReturn(order(OrderStatus.CONFIRMED));
+
+        settle(1L)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(1))
+                .andExpect(jsonPath("$.status").value("CONFIRMED"));
+    }
+
+    @Test
+    void settle_returns404_whenNotFound() throws Exception {
+        when(service.settle(99L, EMAIL, "raw-token")).thenThrow(new OrderNotFoundException(99L));
+
+        settle(99L)
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("Order not found"));
+    }
+
+    @Test
+    void settle_returns409_whenAnotherRequestSettledItFirst() throws Exception {
+        when(service.settle(1L, EMAIL, "raw-token")).thenThrow(new OptimisticLockingFailureException("stale version"));
+
+        settle(1L)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.title").value("Resource Conflict"));
+    }
+
+    @Test
+    void settle_returns401_withoutAToken() throws Exception {
+        mockMvc.perform(post("/api/orders/1/settle")).andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(service);
+    }
+
     /*-------HELPERS--------*/
 
     /** Sends the order as a logged-in customer: the subject is their email, the token value is the raw JWT. */
@@ -208,6 +246,11 @@ public class OrderControllerTest {
                 .with(jwt().jwt(token -> token.subject(EMAIL).tokenValue("raw-token")))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));
+    }
+
+    private ResultActions settle(Long id) throws Exception {
+        return mockMvc.perform(post("/api/orders/{id}/settle", id)
+                .with(jwt().jwt(token -> token.subject(EMAIL).tokenValue("raw-token"))));
     }
 
     private OrderResponse order(OrderStatus status) {

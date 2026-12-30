@@ -18,5 +18,10 @@ public class PaymentGateway {
     @CircuitBreaker(name = "payment")
     public PaymentResponse charge(PaymentRequest request, String token){
         return paymentClient.chargePayment(request, token);
-    }   
+    } 
+    
+    @CircuitBreaker(name = "payment")
+    public PaymentResponse find(Long orderId, String token){
+        return paymentClient.getPayment(orderId, token);
+    } 
 }

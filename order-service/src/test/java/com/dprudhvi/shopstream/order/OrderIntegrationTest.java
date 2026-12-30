@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -31,6 +32,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
@@ -54,6 +56,7 @@ import com.dprudhvi.shopstream.order.client.entity.PaymentStatus;
 import com.dprudhvi.shopstream.order.entity.Order;
 import com.dprudhvi.shopstream.order.entity.OrderItem;
 import com.dprudhvi.shopstream.order.entity.OrderStatus;
+import com.dprudhvi.shopstream.order.exception.PaymentNotFoundException;
 import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
 import com.dprudhvi.shopstream.order.repository.OrderRepository;
 import com.jayway.jsonpath.JsonPath;
@@ -83,6 +86,9 @@ public class OrderIntegrationTest {
 
     @Autowired
     private OrderRepository repository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @MockitoBean
     private CatalogClient catalogClient;
@@ -160,6 +166,27 @@ public class OrderIntegrationTest {
         assertEquals(List.of(false, false), transactionOpen);   // fails if placeOrder ever gets @Transactional
     }
 
+    /*-------SETTLE--------*/
+
+    /** Fails without @EntityGraph on the repository: settle has no transaction, so lazy items can't be loaded. */
+    @Test
+    void settle_cancelsAnOldPendingOrder_andReleasesItsItems_whenNoPaymentExists() throws Exception {
+        Long id = repository.save(newOrder(10L)).getId();
+        makeTenMinutesOld(id);
+        String token = token(secret, ISSUER, EMAIL);
+        when(paymentClient.getPayment(id, token)).thenThrow(new PaymentNotFoundException(id));
+
+        mockMvc.perform(post("/api/orders/{id}/settle", id).header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+
+        verify(inventoryClient).releaseStock(id, 10L, token);
+        // a separate request, so this comes from the database
+        getOrder(id.intValue(), token)
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.items.length()").value(1));
+    }
+
     /*-------OWNERSHIP--------*/
 
     @Test
@@ -210,6 +237,14 @@ public class OrderIntegrationTest {
 
         assertEquals(0, repository.count());
     }
+    @Test
+    void createdAt_isTheRealTime() {
+        Long id = repository.save(newOrder(10L)).getId();
+
+        Instant createdAt = repository.findById(id).orElseThrow().getCreatedAt();
+
+        assertTrue(Duration.between(createdAt, Instant.now()).abs().toMinutes() < 1);
+    }
 
     /*-------HELPERS--------*/
 
@@ -238,6 +273,11 @@ public class OrderIntegrationTest {
 
     private ResultActions getOrder(Integer id, String token) throws Exception {
         return mockMvc.perform(get("/api/orders/{id}", id).header("Authorization", "Bearer " + token));
+    }
+
+    /** Plain SQL, because created_at is updatable = false and Hibernate would ignore the change. */
+    private void makeTenMinutesOld(Long orderId) {
+        jdbcTemplate.update("UPDATE orders SET created_at = now() - interval '10 minutes' WHERE id = ?", orderId);
     }
 
     private void givenPaymentReturns(PaymentStatus status) {

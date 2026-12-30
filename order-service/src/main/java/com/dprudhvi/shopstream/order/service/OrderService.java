@@ -1,6 +1,8 @@
 package com.dprudhvi.shopstream.order.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,6 +27,7 @@ import com.dprudhvi.shopstream.order.entity.Order;
 import com.dprudhvi.shopstream.order.entity.OrderItem;
 import com.dprudhvi.shopstream.order.entity.OrderStatus;
 import com.dprudhvi.shopstream.order.exception.OrderNotFoundException;
+import com.dprudhvi.shopstream.order.exception.PaymentNotFoundException;
 import com.dprudhvi.shopstream.order.exception.PaymentRejectedException;
 import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
 import com.dprudhvi.shopstream.order.exception.StockUnavailableException;
@@ -109,6 +112,35 @@ public class OrderService{
     public OrderResponse getById(Long id, String email){
         Order order = orderRepository.findByIdAndCustomerEmail(id, email)
         .orElseThrow(() -> new OrderNotFoundException(id));
+        return toResponse(order);
+    }
+
+    public OrderResponse settle(Long orderId, String email, String token){
+        Order order = orderRepository.findByIdAndCustomerEmail(orderId, email)
+        .orElseThrow(() -> new OrderNotFoundException(orderId));
+        
+        Instant cutoff = Instant.now().minus(Duration.ofMinutes(5));
+        if(order.getStatus() != OrderStatus.PENDING || order.getCreatedAt().isAfter(cutoff)){
+            return toResponse(order);
+        }
+
+        try{
+            PaymentResponse payment = paymentGateway.find(orderId, token);
+
+            if(payment.status() == PaymentStatus.COMPLETED){
+                order.setStatus(OrderStatus.CONFIRMED);
+            }else{
+                releaseAll(order.getId(), order.getItems(), token);
+                order.setStatus(OrderStatus.CANCELLED);
+            }
+        }catch(PaymentNotFoundException ex){
+            releaseAll(order.getId(), order.getItems(), token);
+            order.setStatus(OrderStatus.CANCELLED);
+        }catch(CallNotPermittedException | RemoteServiceException ex){
+                log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
+                return toResponse(order);
+        }
+        order = orderRepository.save(order);
         return toResponse(order);
     }
     

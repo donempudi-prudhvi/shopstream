@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -37,6 +38,7 @@ import com.dprudhvi.shopstream.order.entity.Order;
 import com.dprudhvi.shopstream.order.entity.OrderItem;
 import com.dprudhvi.shopstream.order.entity.OrderStatus;
 import com.dprudhvi.shopstream.order.exception.OrderNotFoundException;
+import com.dprudhvi.shopstream.order.exception.PaymentNotFoundException;
 import com.dprudhvi.shopstream.order.exception.PaymentRejectedException;
 import com.dprudhvi.shopstream.order.exception.ProductNotFoundException;
 import com.dprudhvi.shopstream.order.exception.RemoteServiceException;
@@ -57,6 +59,7 @@ public class OrderServiceTest {
     private static final Long MOUSE = 20L;
     private static final String EMAIL = "a@b.com";
     private static final String TOKEN = "token";
+    private static final Duration OLD = Duration.ofMinutes(10);   // settle only touches orders older than 5 minutes
 
     private static final OrderRequest REQUEST = new OrderRequest(List.of(
             new OrderItemRequest(KEYBOARD, 2),
@@ -257,11 +260,127 @@ public class OrderServiceTest {
         assertThrows(OrderNotFoundException.class, () -> service.getById(ORDER_ID, EMAIL));
     }
 
+    /*-------SETTLE: ask payment-service what happened to an old PENDING order--------*/
+
+    @Test
+    void settle_confirmsTheOrder_whenItWasPaid() {
+        givenOrderExists(OrderStatus.PENDING, OLD);
+        givenOrderIsSaved();
+        when(paymentGateway.find(ORDER_ID, TOKEN)).thenReturn(payment(PaymentStatus.COMPLETED));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.CONFIRMED, response.status());
+        verify(orderRepository).save(any(Order.class));
+        verifyNoInteractions(inventoryClient);   // the customer paid, so the stock is theirs
+    }
+
+    @Test
+    void settle_cancelsAndReleasesEverything_whenPaymentWasDeclined() {
+        givenOrderExists(OrderStatus.PENDING, OLD);
+        givenOrderIsSaved();
+        when(paymentGateway.find(ORDER_ID, TOKEN)).thenReturn(payment(PaymentStatus.DECLINED));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.CANCELLED, response.status());
+        verify(orderRepository).save(any(Order.class));
+        verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
+        verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);
+    }
+
+    @Test
+    void settle_cancelsAndReleasesEverything_whenNoPaymentExists() {
+        givenOrderExists(OrderStatus.PENDING, OLD);
+        givenOrderIsSaved();
+        when(paymentGateway.find(ORDER_ID, TOKEN)).thenThrow(new PaymentNotFoundException(ORDER_ID));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.CANCELLED, response.status());
+        verify(orderRepository).save(any(Order.class));
+        verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
+        verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);
+    }
+
+    @Test
+    void settle_leavesTheOrderPending_whenPaymentServiceDoesNotAnswer() {
+        givenOrderExists(OrderStatus.PENDING, OLD);
+        when(paymentGateway.find(ORDER_ID, TOKEN)).thenThrow(timeout("payment-service"));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.PENDING, response.status());
+        verifyNoInteractions(inventoryClient);
+    }
+
+    /** The opposite of placeOrder: only our question was never sent, the earlier charge may have gone through. */
+    @Test
+    void settle_leavesTheOrderPending_whenCircuitIsOpen() {
+        givenOrderExists(OrderStatus.PENDING, OLD);
+        when(paymentGateway.find(ORDER_ID, TOKEN)).thenThrow(
+                CallNotPermittedException.createCallNotPermittedException(CircuitBreaker.ofDefaults("payment")));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.PENDING, response.status());
+        verifyNoInteractions(inventoryClient);
+    }
+
+    @Test
+    void settle_doesNotAskAboutANewOrder_becauseItMayStillBeCharging() {
+        givenOrderExists(OrderStatus.PENDING, Duration.ofMinutes(1));
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.PENDING, response.status());
+        verifyNoInteractions(paymentGateway, inventoryClient);
+    }
+
+    @Test
+    void settle_changesNothing_whenTheOrderIsAlreadyFinished() {
+        givenOrderExists(OrderStatus.CONFIRMED, OLD);
+
+        OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
+
+        assertEquals(OrderStatus.CONFIRMED, response.status());
+        verifyNoInteractions(paymentGateway, inventoryClient);
+    }
+
+    @Test
+    void settle_throws_whenNoOrderMatchesTheIdAndEmail() {
+        when(orderRepository.findByIdAndCustomerEmail(ORDER_ID, EMAIL)).thenReturn(Optional.empty());
+
+        assertThrows(OrderNotFoundException.class, () -> service.settle(ORDER_ID, EMAIL, TOKEN));
+
+        verifyNoInteractions(paymentGateway, inventoryClient);
+    }
+
     /*-------HELPERS--------*/
 
     private void givenProductsExist() {
         when(catalogClient.getProduct(KEYBOARD)).thenReturn(new ProductResponse(KEYBOARD, "Keyboard", new BigDecimal("100.00")));
         when(catalogClient.getProduct(MOUSE)).thenReturn(new ProductResponse(MOUSE, "Mouse", new BigDecimal("50.00")));
+    }
+
+    /** An order that is already in the database, with one keyboard and one mouse. */
+    private void givenOrderExists(OrderStatus status, Duration age) {
+        Order order = new Order();
+        order.setId(ORDER_ID);
+        order.setStatus(status);
+        order.setTotalAmount(new BigDecimal("150.00"));
+        order.setCreatedAt(Instant.now().minus(age));
+        order.addItem(item(KEYBOARD, "100.00"));
+        order.addItem(item(MOUSE, "50.00"));
+        when(orderRepository.findByIdAndCustomerEmail(ORDER_ID, EMAIL)).thenReturn(Optional.of(order));
+    }
+
+    private OrderItem item(Long productId, String price) {
+        OrderItem item = new OrderItem();
+        item.setProductId(productId);
+        item.setQuantity(1);
+        item.setUnitPrice(new BigDecimal(price));
+        return item;
     }
 
     /** Does what the database does: gives the order an id and hands it back. */
