@@ -1,5 +1,7 @@
 # ShopStream
 
+[![build](https://github.com/donempudi-prudhvi/shopstream/actions/workflows/build.yml/badge.svg)](https://github.com/donempudi-prudhvi/shopstream/actions/workflows/build.yml)
+
 An e-commerce backend made of five Spring Boot services. A customer places an order, stock is reserved, the payment is taken, and **if a step fails, the earlier ones are undone**.
 
 **Java 21 · Spring Boot 4 · PostgreSQL · Flyway · Resilience4j · JWT · Testcontainers · Docker · Maven**
@@ -30,7 +32,7 @@ Each service has its own PostgreSQL database, and none of them touches another o
 
 I stopped payment-service while orders were coming in, started it again, and counted: every unit of stock was accounted for. The details are in [Part 15](#part-15---when-a-service-is-slow-or-down).
 
-**175 automated tests** cover this, including integration tests against a real PostgreSQL and tests with ten threads competing for the same stock.
+**175 automated tests** cover this, including integration tests against a real PostgreSQL and tests with ten threads competing for the same stock. GitHub Actions runs all of them on every push to `main`.
 
 ## Run it
 
