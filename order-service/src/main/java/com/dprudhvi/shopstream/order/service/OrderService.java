@@ -41,16 +41,17 @@ public class OrderService{
     private final CatalogClient catalogClient;
     private final OrderRepository orderRepository;
     private final InventoryClient inventoryClient;
-
+    private final OrderFinisher orderFinisher;
     private final PaymentGateway paymentGateway;
 
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
-    public  OrderService(CatalogClient catalogClient, OrderRepository repository, InventoryClient inventoryClient, PaymentGateway paymentGateway){
+    public  OrderService(CatalogClient catalogClient, OrderRepository repository, InventoryClient inventoryClient, PaymentGateway paymentGateway, OrderFinisher orderFinisher){
         this.catalogClient = catalogClient;
         this.orderRepository = repository;
         this.inventoryClient = inventoryClient;
         this.paymentGateway = paymentGateway;
+        this.orderFinisher = orderFinisher;
     }
 
     public  OrderResponse placeOrder(OrderRequest request, String email, String token){
@@ -81,7 +82,7 @@ public class OrderService{
             }catch(StockUnavailableException | RemoteServiceException ex){
                 releaseAll(order.getId(), attempted, token);
                 order.setStatus(OrderStatus.CANCELLED);
-                order = orderRepository.save(order);
+                order = orderFinisher.finish(order);
                 log.warn("Cancelling order {}: could not reserve stock", order.getId(), ex);
                 return toResponse(order);
             }
@@ -103,7 +104,7 @@ public class OrderService{
             }catch(PaymentRejectedException | RemoteServiceException ex){
                 log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
             }
-            order = orderRepository.save(order);
+            order = orderFinisher.finish(order);
             return toResponse(order);
 
     }
@@ -140,7 +141,7 @@ public class OrderService{
                 log.error("Payment result unknown for order {}, leaving it PENDING", order.getId(), ex);
                 return toResponse(order);
         }
-        order = orderRepository.save(order);
+        order = orderFinisher.finish(order);
         return toResponse(order);
     }
     

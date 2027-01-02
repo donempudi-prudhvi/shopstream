@@ -81,6 +81,9 @@ public class OrderServiceTest {
     @Mock
     private PaymentGateway paymentGateway;
 
+    @Mock 
+    private OrderFinisher orderFinisher;
+
     @InjectMocks
     private OrderService service;
 
@@ -265,26 +268,26 @@ public class OrderServiceTest {
     @Test
     void settle_confirmsTheOrder_whenItWasPaid() {
         givenOrderExists(OrderStatus.PENDING, OLD);
-        givenOrderIsSaved();
+        givenOrderIsFinished();
         when(paymentGateway.find(ORDER_ID, TOKEN)).thenReturn(payment(PaymentStatus.COMPLETED));
 
         OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
 
         assertEquals(OrderStatus.CONFIRMED, response.status());
-        verify(orderRepository).save(any(Order.class));
+        verify(orderFinisher).finish(any(Order.class));
         verifyNoInteractions(inventoryClient);   // the customer paid, so the stock is theirs
     }
 
     @Test
     void settle_cancelsAndReleasesEverything_whenPaymentWasDeclined() {
         givenOrderExists(OrderStatus.PENDING, OLD);
-        givenOrderIsSaved();
+        givenOrderIsFinished();
         when(paymentGateway.find(ORDER_ID, TOKEN)).thenReturn(payment(PaymentStatus.DECLINED));
 
         OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
 
         assertEquals(OrderStatus.CANCELLED, response.status());
-        verify(orderRepository).save(any(Order.class));
+        verify(orderFinisher).finish(any(Order.class));
         verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
         verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);
     }
@@ -292,13 +295,13 @@ public class OrderServiceTest {
     @Test
     void settle_cancelsAndReleasesEverything_whenNoPaymentExists() {
         givenOrderExists(OrderStatus.PENDING, OLD);
-        givenOrderIsSaved();
+        givenOrderIsFinished();
         when(paymentGateway.find(ORDER_ID, TOKEN)).thenThrow(new PaymentNotFoundException(ORDER_ID));
 
         OrderResponse response = service.settle(ORDER_ID, EMAIL, TOKEN);
 
         assertEquals(OrderStatus.CANCELLED, response.status());
-        verify(orderRepository).save(any(Order.class));
+        verify(orderFinisher).finish(any(Order.class));
         verify(inventoryClient).releaseStock(ORDER_ID, KEYBOARD, TOKEN);
         verify(inventoryClient).releaseStock(ORDER_ID, MOUSE, TOKEN);
     }
@@ -355,6 +358,10 @@ public class OrderServiceTest {
 
         verifyNoInteractions(paymentGateway, inventoryClient);
     }
+   
+    private void givenOrderIsFinished() {
+    when(orderFinisher.finish(any(Order.class))).thenAnswer(call -> call.getArgument(0));
+    }
 
     /*-------HELPERS--------*/
 
@@ -390,6 +397,7 @@ public class OrderServiceTest {
             saved.setId(ORDER_ID);
             return saved;
         });
+        this.givenOrderIsFinished();
     }
 
     private void givenStockIsReserved() {

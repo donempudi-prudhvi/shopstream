@@ -1,0 +1,7 @@
+CREATE TABLE outbox(
+    id BIGSERIAL PRIMARY KEY,
+    order_id BIGINT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    sent_at TIMESTAMPTZ
+);
